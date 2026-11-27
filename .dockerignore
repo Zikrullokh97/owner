@@ -1,0 +1,8 @@
+node_modules
+dist-client
+dist-server
+.git
+.env
+data/*.db*
+data/test-*
+data/.jwt_secret

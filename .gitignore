@@ -1,0 +1,27 @@
+# Node & Build artifacts
+node_modules/
+dist-client/
+dist-server/
+*.log
+npm-debug.log*
+
+# Environment & Secrets (NEVER commit credentials!)
+.env
+.env.*
+!.env.example
+data/.jwt_secret
+
+# SQLite Databases, WAL files, Backups & Uploaded Media
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/backups/
+data/uploads/
+data/test-*
+
+# OS files
+.DS_Store
+Thumbs.db

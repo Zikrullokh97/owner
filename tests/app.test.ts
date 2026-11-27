@@ -1,0 +1,463 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as XLSX from 'xlsx';
+import { io as ioClient } from 'socket.io-client';
+
+// Isolate test database & uploads so production data/edusphere.db is never deleted or modified
+const TEST_DB = path.join(process.cwd(), 'data', 'test-edusphere.db');
+const TEST_UPLOADS = path.join(process.cwd(), 'data', 'test-uploads');
+process.env.EDUSPHERE_DB_PATH = TEST_DB;
+process.env.EDUSPHERE_UPLOADS_DIR = TEST_UPLOADS;
+
+const { createServerApp } = await import('../server/index.js');
+const { closeDb, getDb } = await import('../server/db.js');
+
+// Clean isolated test DB & uploads before suite (production DB and data/source-pdfs remain untouched!)
+for (const p of [TEST_DB, `${TEST_DB}-wal`, `${TEST_DB}-shm`, TEST_UPLOADS]) {
+  if (fs.existsSync(p)) {
+    fs.rmSync(p, { recursive: true, force: true });
+  }
+}
+
+test('EduSphere End-to-End Integration Suite', async t => {
+  let srv = await createServerApp();
+  await new Promise<void>(resolve => srv.httpServer.listen(0, '127.0.0.1', resolve));
+  let port = (srv.httpServer.address() as { port: number }).port;
+  let baseUrl = `http://127.0.0.1:${port}`;
+  let adminToken = '';
+
+  t.after(async () => {
+    try {
+      srv.bellEngine.stop();
+      await new Promise<void>(resolve => srv.httpServer.close(() => resolve()));
+    } catch {
+      // ignore
+    }
+    closeDb();
+    for (const p of [TEST_DB, `${TEST_DB}-wal`, `${TEST_DB}-shm`, TEST_UPLOADS]) {
+      if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
+    }
+  });
+
+  await t.test('1. Health & Demo Data Seeding', async () => {
+    const res = await fetch(`${baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { ok: boolean };
+    assert.equal(body.ok, true);
+
+    const pubRes = await fetch(`${baseUrl}/api/public/display/1`);
+    assert.equal(pubRes.status, 200);
+    const pub = (await pubRes.json()) as { schoolName: string; classes: unknown[] };
+    assert.match(pub.schoolName, /Гафур Гулям/);
+    assert.ok(pub.classes.length > 0);
+  });
+
+  await t.test('2. Admin Authentication', async () => {
+    const badRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'wrong' })
+    });
+    assert.equal(badRes.status, 401);
+
+    const okRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'admin123' })
+    });
+    assert.equal(okRes.status, 200);
+    const data = (await okRes.json()) as { token: string };
+    assert.ok(data.token.length > 20);
+    adminToken = data.token;
+  });
+
+  await t.test('3. Timetable Conflict Validation (Teacher & Classroom)', async () => {
+    const classes = (await (
+      await fetch(`${baseUrl}/api/admin/classes`, { headers: { Authorization: `Bearer ${adminToken}` } })
+    ).json()) as Array<{ id: number; shift: number }>;
+    const shift1Classes = classes.filter(c => c.shift === 1);
+    assert.ok(shift1Classes.length >= 2);
+
+    const tt = (await (
+      await fetch(`${baseUrl}/api/admin/timetable?shift=1&day=1`, {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      })
+    ).json()) as Array<{ class_id: number; lesson_number: number; teacher_id: number; classroom_id: number; subject_id: number }>;
+
+    const firstCell = tt.find(e => e.lesson_number === 1 && e.teacher_id)!;
+    assert.ok(firstCell);
+    const otherClass = shift1Classes.find(c => c.id !== firstCell.class_id)!;
+
+    // Attempt to assign same teacher to second class at same shift+day+lesson -> 409
+    const conflictRes = await fetch(`${baseUrl}/api/admin/timetable`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        class_id: otherClass.id,
+        day_of_week: 1,
+        shift: 1,
+        lesson_number: 1,
+        subject_id: firstCell.subject_id,
+        teacher_id: firstCell.teacher_id,
+        classroom_id: null,
+        status: 'normal'
+      })
+    });
+    assert.equal(conflictRes.status, 409);
+  });
+
+  await t.test('4. Timetable Excel Export & Import (SheetJS)', async () => {
+    const expRes = await fetch(`${baseUrl}/api/admin/timetable/export`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(expRes.status, 200);
+    const buf = Buffer.from(await expRes.arrayBuffer());
+    const wb = XLSX.read(buf, { type: 'buffer' });
+    assert.ok(wb.SheetNames.includes('Timetable'));
+
+    // Build small import workbook
+    const importWb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet([
+      {
+        Class: '1А',
+        Shift: 1,
+        Day: 1,
+        Lesson: 6,
+        Subject: 'Музыка',
+        Teacher: 'Абдуллаева Гүлнара',
+        Classroom: '101',
+        Status: 'normal'
+      }
+    ]);
+    XLSX.utils.book_append_sheet(importWb, ws, 'Timetable');
+    const importBuf = XLSX.write(importWb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    const form = new FormData();
+    form.append('file', new Blob([importBuf]), 'import.xlsx');
+    const impRes = await fetch(`${baseUrl}/api/admin/timetable/import`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: form
+    });
+    assert.equal(impRes.status, 200);
+    const impData = (await impRes.json()) as { imported: number };
+    assert.equal(impData.imported, 1);
+  });
+
+  await t.test('5. Display Synchronization via Socket.IO', async () => {
+    const sock = ioClient(baseUrl, { transports: ['websocket'] });
+    await new Promise<void>(resolve => sock.on('connect', resolve));
+    sock.emit('monitor:register', { monitorNumber: 1 });
+    await new Promise(r => setTimeout(r, 150));
+
+    const dash = (await (
+      await fetch(`${baseUrl}/api/admin/dashboard`, { headers: { Authorization: `Bearer ${adminToken}` } })
+    ).json()) as { connectedMonitors: number };
+    assert.equal(dash.connectedMonitors, 1);
+
+    let refreshed = false;
+    sock.on('display:refresh', () => {
+      refreshed = true;
+    });
+
+    await fetch(`${baseUrl}/api/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ bell_volume: '88' })
+    });
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(refreshed, true);
+    sock.disconnect();
+  });
+
+  await t.test('6. Bell Duplicate Prevention & Zone Leader Failover', async () => {
+    const firstFire = srv.bellEngine.fireScheduledBell('2026-11-25', 1, 1, 'start', '08:00', null, null);
+    const secondFire = srv.bellEngine.fireScheduledBell('2026-11-25', 1, 1, 'start', '08:00', null, null);
+    assert.equal(firstFire, true);
+    assert.equal(secondFire, false);
+
+    // Add a second device in Zone 1 (non-primary) and verify only ONE device per zone is selected
+    await fetch(`${baseUrl}/api/admin/audio/devices`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        device_number: 99,
+        name: 'Zone 1 Backup',
+        zone_id: 1,
+        zone_name: 'Zone 1',
+        device_type: 'android_box',
+        is_primary: 0
+      })
+    });
+
+    const targets = srv.bellEngine.selectTargetDevicesForZones([1]);
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].device_number, 1);
+  });
+
+  await t.test('7. Server Restart Recovery & Persistence', async () => {
+    // Verify Display 2 (Grades 1-5) and Display 3 (Grades 6-11) & privacy (no individual student names)
+    const d1 = (await (await fetch(`${baseUrl}/api/public/display/1`)).json()) as {
+      classes: Array<{ name: string; grade: number }>;
+    };
+    const d2 = (await (await fetch(`${baseUrl}/api/public/display/2`)).json()) as {
+      classes: Array<{ name: string; grade: number }>;
+    };
+    const d3 = (await (await fetch(`${baseUrl}/api/public/display/3`)).json()) as {
+      classes: Array<{ name: string; grade: number }>;
+    };
+    assert.ok(d1.classes.length > 0);
+    assert.ok(d2.classes.every(c => c.grade >= 1 && c.grade <= 5));
+    assert.ok(d3.classes.every(c => c.grade >= 6 && c.grade <= 11));
+    assert.ok(!d1.classes.some(c => c.name.includes('Назарова Розияхон')));
+
+    // Verify Reports endpoint (missing Grade 6, 10 PDFs)
+    const rep = (await (
+      await fetch(`${baseUrl}/api/admin/reports`, { headers: { Authorization: `Bearer ${adminToken}` } })
+    ).json()) as { perFile: unknown[]; missingGrades: number[] };
+    assert.equal(rep.perFile.length, 10);
+    assert.deepEqual(rep.missingGrades, [6]);
+
+    // Verify Shifts suggest, Bells suggest, Substitutions, JSON export
+    const shiftsSug = (await (
+      await fetch(`${baseUrl}/api/admin/shifts/suggest`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` }
+      })
+    ).json()) as { suggestions: unknown[] };
+    assert.ok(shiftsSug.suggestions.length >= 56);
+
+    const bellsSug = (await (
+      await fetch(`${baseUrl}/api/admin/bells/schedules/suggest`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` }
+      })
+    ).json()) as { suggestions: unknown[] };
+    assert.ok(bellsSug.suggestions.length >= 6);
+
+    const subsRes = await fetch(`${baseUrl}/api/admin/substitutions`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(subsRes.status, 200);
+
+    // Verify PDF Preview + Safe Re-import (no duplicate overwrite when overwriteApproved=false) + Rollback
+    const pdfBuf = fs.readFileSync(path.join(process.cwd(), 'data', 'source-pdfs', 'grade-9-schedules.pdf'));
+    const pdfForm = new FormData();
+    pdfForm.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'grade-9-schedules.pdf');
+    const prevRes = await fetch(`${baseUrl}/api/admin/pdf/preview`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: pdfForm
+    });
+    assert.equal(prevRes.status, 200);
+    const prevData = (await prevRes.json()) as {
+      previews: Array<{ filename: string; duplicateCount: number; classes: unknown[]; totalEntries: number }>;
+    };
+    assert.equal(prevData.previews.length, 1);
+    assert.ok(prevData.previews[0].duplicateCount > 0);
+
+    const confRes = await fetch(`${baseUrl}/api/admin/pdf/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ previews: prevData.previews, overwriteApproved: false })
+    });
+    assert.equal(confRes.status, 200);
+    const confData = (await confRes.json()) as {
+      ok: boolean;
+      summary: Array<{ importId: number; skippedApproved: number; entriesImported: number }>;
+    };
+    assert.equal(confData.ok, true);
+    assert.ok(confData.summary[0].skippedApproved > 0);
+    assert.equal(confData.summary[0].entriesImported, 0);
+
+    const rbRes = await fetch(`${baseUrl}/api/admin/pdf/rollback/${confData.summary[0].importId}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    assert.equal(rbRes.status, 200);
+
+    srv.bellEngine.stop();
+    await new Promise<void>(resolve => srv.httpServer.close(() => resolve()));
+    closeDb();
+
+    // Boot fresh server instance against same SQLite DB
+    srv = await createServerApp();
+    await new Promise<void>(resolve => srv.httpServer.listen(0, '127.0.0.1', resolve));
+    port = (srv.httpServer.address() as { port: number }).port;
+    baseUrl = `http://127.0.0.1:${port}`;
+
+    // Verify bell already fired for 2026-11-25 shift 1 lesson 1 start is STILL prevented after restart!
+    const dupAfterRestart = srv.bellEngine.fireScheduledBell('2026-11-25', 1, 1, 'start', '08:00', null, null);
+    assert.equal(dupAfterRestart, false);
+
+    // Verify setting persisted across restart
+    const settings = (await (
+      await fetch(`${baseUrl}/api/admin/settings`, { headers: { Authorization: `Bearer ${adminToken}` } })
+    ).json()) as { bell_volume: string };
+    assert.equal(settings.bell_volume, '88');
+  });
+
+  await t.test('8. Automatic Shift Switching (12:59:59 -> 13:00:00), 6-Lesson Layout, Statuses, Pagination, Weekends, Holidays & Bell Independence', async () => {
+    interface DisplayRes {
+      shiftSwitchTime: string;
+      monitor: { monitor_number: number; classes_per_page: number; page_interval_sec: number; shift_mode: string };
+      shiftStatus: {
+        isHoliday: boolean;
+        isWeekend: boolean;
+        holidayTitle: string | null;
+        activeShift: number;
+        schoolDayStatus: {
+          phase: string;
+          label: string;
+          shiftLabel: string;
+          showActiveHighlights: boolean;
+          showCountdown: boolean;
+          nextSeconds: number | null;
+        };
+      };
+      classes: Array<{ id: number; name: string; grade: number; shift: number }>;
+      allMonitorClasses: Array<{ id: number; name: string; grade: number; shift: number }>;
+      entries: Array<{ lesson_number: number; subject_name: string | null }>;
+    }
+
+    const fetchDisplayAt = async (mon: number, iso: string): Promise<DisplayRes> => {
+      const r = await fetch(`${baseUrl}/api/public/display/${mon}?at=${encodeURIComponent(iso)}`);
+      assert.equal(r.status, 200);
+      return (await r.json()) as DisplayRes;
+    };
+
+    // A. Before lessons (Wednesday 07:30 Asia/Bishkek)
+    const before = await fetchDisplayAt(3, '2026-11-25T07:30:00+06:00');
+    assert.equal(before.shiftSwitchTime, '13:00');
+    assert.equal(before.shiftStatus.activeShift, 1);
+    assert.equal(before.shiftStatus.schoolDayStatus.phase, 'before_lessons');
+    assert.equal(before.shiftStatus.schoolDayStatus.label, 'Сабактар баштала элек');
+    assert.equal(before.shiftStatus.schoolDayStatus.showActiveHighlights, false);
+    assert.ok(before.classes.length > 0);
+    assert.ok(before.classes.every(c => c.shift === 1 && c.grade >= 6 && c.grade <= 11));
+    // Standard display shows max 6 lessons while 7th lesson records remain preserved in DB
+    assert.ok(before.entries.every(e => e.lesson_number >= 1 && e.lesson_number <= 6));
+    const lesson7Count = (
+      getDb().prepare('SELECT COUNT(*) as c FROM timetable_entries WHERE lesson_number = 7').get() as { c: number }
+    ).c;
+    assert.ok(lesson7Count > 0, '7th lesson records must remain intact in SQLite');
+
+    // B. During break in Shift 1 (08:47 — between Lesson 1 ending 08:45 and Lesson 2 starting 08:50)
+    const brk = await fetchDisplayAt(3, '2026-11-25T08:47:00+06:00');
+    assert.equal(brk.shiftStatus.activeShift, 1);
+    assert.equal(brk.shiftStatus.schoolDayStatus.phase, 'break');
+    assert.equal(brk.shiftStatus.schoolDayStatus.label, 'Тыныгуу');
+
+    // C. Exact 12:59:59 -> Shift 1 across all 3 displays (no mixing!)
+    const [d1Before, d2Before, d3Before] = await Promise.all([
+      fetchDisplayAt(1, '2026-11-25T12:59:59+06:00'),
+      fetchDisplayAt(2, '2026-11-25T12:59:59+06:00'),
+      fetchDisplayAt(3, '2026-11-25T12:59:59+06:00')
+    ]);
+    assert.equal(d1Before.shiftStatus.activeShift, 1);
+    assert.equal(d2Before.shiftStatus.activeShift, 1);
+    assert.equal(d3Before.shiftStatus.activeShift, 1);
+    assert.ok(d1Before.classes.every(c => c.shift === 1));
+    assert.ok(d2Before.classes.every(c => c.shift === 1 && c.grade >= 1 && c.grade <= 5));
+    assert.ok(d3Before.classes.every(c => c.shift === 1 && c.grade >= 6 && c.grade <= 11));
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.phase, 'in_lesson');
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.label, '1-смена');
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.showActiveHighlights, true);
+
+    // D. Exact 13:00:00 -> Shift 2 across all 3 displays (no mixing, zero refresh payload includes both shifts!)
+    const [d1After, d2After, d3After] = await Promise.all([
+      fetchDisplayAt(1, '2026-11-25T13:00:00+06:00'),
+      fetchDisplayAt(2, '2026-11-25T13:00:00+06:00'),
+      fetchDisplayAt(3, '2026-11-25T13:00:00+06:00')
+    ]);
+    assert.equal(d1After.shiftStatus.activeShift, 2);
+    assert.equal(d2After.shiftStatus.activeShift, 2);
+    assert.equal(d3After.shiftStatus.activeShift, 2);
+    assert.ok(d1After.classes.every(c => c.shift === 2));
+    assert.ok(d2After.classes.every(c => c.shift === 2 && c.grade >= 1 && c.grade <= 5));
+    assert.ok(d3After.classes.every(c => c.shift === 2 && c.grade >= 6 && c.grade <= 11));
+    assert.equal(d3After.shiftStatus.schoolDayStatus.phase, 'in_lesson');
+    assert.equal(d3After.shiftStatus.schoolDayStatus.label, '2-смена');
+    assert.ok(d3After.allMonitorClasses.some(c => c.shift === 1) && d3After.allMonitorClasses.some(c => c.shift === 2));
+
+    // E. Pagination config: 10-second rotation when classes exceed per-page; single page when all fit
+    assert.equal(d1Before.monitor.page_interval_sec, 10);
+    assert.ok(d1Before.classes.length > d1Before.monitor.classes_per_page, 'Display 1 Shift 1 needs pagination');
+    assert.ok(d3After.classes.length <= d3After.monitor.classes_per_page, 'Display 3 Shift 2 fits on single page');
+
+    // F. Bell engine independence: display switch at 13:00:00 MUST NOT trigger a bell
+    const bellsAtSwitch = srv.bellEngine.evaluateTick(new Date('2026-11-25T13:00:00+06:00'));
+    assert.equal(bellsAtSwitch, 0, 'No bell should fire merely because display switches at 13:00');
+
+    // G. Configurable switch time in admin panel (change to 13:30 and verify)
+    await fetch(`${baseUrl}/api/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ shift_switch_time: '13:30' })
+    });
+    const d3At1315 = await fetchDisplayAt(3, '2026-11-25T13:15:00+06:00');
+    const d3At1330 = await fetchDisplayAt(3, '2026-11-25T13:30:00+06:00');
+    assert.equal(d3At1315.shiftStatus.activeShift, 1);
+    assert.equal(d3At1330.shiftStatus.activeShift, 2);
+    // Restore default 13:00
+    await fetch(`${baseUrl}/api/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ shift_switch_time: '13:00' })
+    });
+
+    // H. Primary-school fixed shift configuration preservation (Display 2 pinned to Shift 1)
+    const monitors = (await (
+      await fetch(`${baseUrl}/api/admin/monitors`, { headers: { Authorization: `Bearer ${adminToken}` } })
+    ).json()) as Array<Record<string, unknown>>;
+    const mon2 = monitors.find(m => m.monitor_number === 2)!;
+    await fetch(`${baseUrl}/api/admin/monitors/${mon2.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ ...mon2, shift_mode: '1' })
+    });
+    const d2Pinned = await fetchDisplayAt(2, '2026-11-25T13:30:00+06:00');
+    assert.equal(d2Pinned.shiftStatus.activeShift, 1);
+    assert.ok(d2Pinned.classes.every(c => c.shift === 1 && c.grade <= 5));
+    // Restore auto
+    await fetch(`${baseUrl}/api/admin/monitors/${mon2.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ ...mon2, shift_mode: 'auto' })
+    });
+
+    // I. School closing time (18:00 — after final 17:55 lesson): keep Shift 2 visible, remove highlights & countdown
+    const closed = await fetchDisplayAt(3, '2026-11-25T18:00:00+06:00');
+    assert.equal(closed.shiftStatus.activeShift, 2);
+    assert.ok(closed.classes.length > 0 && closed.classes.every(c => c.shift === 2));
+    assert.equal(closed.shiftStatus.schoolDayStatus.phase, 'finished');
+    assert.equal(closed.shiftStatus.schoolDayStatus.label, 'Бүгүнкү сабактар аяктады');
+    assert.equal(closed.shiftStatus.schoolDayStatus.showActiveHighlights, false);
+    assert.equal(closed.shiftStatus.schoolDayStatus.showCountdown, false);
+    assert.equal(closed.shiftStatus.schoolDayStatus.nextSeconds, null);
+
+    // J. Weekends (Saturday & Sunday) — no active highlights, no countdown, no bells on Sunday
+    const sat = await fetchDisplayAt(3, '2026-11-28T10:00:00+06:00');
+    assert.equal(sat.shiftStatus.isHoliday, true);
+    assert.equal(sat.shiftStatus.isWeekend, true);
+    assert.equal(sat.shiftStatus.schoolDayStatus.showActiveHighlights, false);
+    assert.equal(sat.shiftStatus.schoolDayStatus.showCountdown, false);
+
+    const sun = await fetchDisplayAt(3, '2026-11-29T10:00:00+06:00');
+    assert.equal(sun.shiftStatus.isHoliday, true);
+    assert.equal(sun.shiftStatus.isWeekend, true);
+    assert.equal(sun.shiftStatus.schoolDayStatus.showActiveHighlights, false);
+    assert.equal(sun.shiftStatus.schoolDayStatus.showCountdown, false);
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-29T08:00:00+06:00')), 0);
+
+    // K. Holiday (2026-03-21 Нооруз майрамы) — no highlights, no countdown, no bells
+    const hol = await fetchDisplayAt(3, '2026-03-21T10:00:00+06:00');
+    assert.equal(hol.shiftStatus.isHoliday, true);
+    assert.equal(hol.shiftStatus.holidayTitle, 'Нооруз майрамы');
+    assert.equal(hol.shiftStatus.schoolDayStatus.showActiveHighlights, false);
+    assert.equal(hol.shiftStatus.schoolDayStatus.showCountdown, false);
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-03-21T08:00:00+06:00')), 0);
+  });
+});
