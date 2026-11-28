@@ -1,4 +1,5 @@
 import React from 'react';
+import { DocumentsPage } from './pages/DocumentsPage';
 import { AdminPage } from './pages/AdminPage';
 import { DisplayPage } from './pages/DisplayPage';
 import { AudioClientPage } from './pages/AudioClientPage';
@@ -7,6 +8,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 
 export function App() {
   const path = window.location.pathname;
+
+  if (path === '/documents' || path === '/documents/') return <ErrorBoundary><DocumentsPage /></ErrorBoundary>;
 
   if (path === '/attend' || path.startsWith('/attend/')) {
     return (

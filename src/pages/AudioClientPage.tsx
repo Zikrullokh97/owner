@@ -248,7 +248,7 @@ export const AudioClientPage: React.FC<{ deviceNumber: number }> = ({ deviceNumb
 
       // Only run local offline scheduler when disconnected from server
       if (!connected && syncData && syncData.bellsEnabled && syncData.device.enabled) {
-        if (now.seconds > 2) return;
+        if (now.secondsOfDay % 60 > 2) return;
 
         // Zone leader check: only ring offline if this device is primary in its zone (or no primary enabled)
         const hasOtherEnabledPrimary = syncData.zoneDevices.some(

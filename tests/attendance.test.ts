@@ -139,6 +139,29 @@ test('EduSphere Dynamic Teacher QR Attendance & Security Suite', async t => {
     );
   });
 
+  let documentId: number;
+  const documentRequest = (suffix: string, token: string, method = 'GET', body?: FormData) =>
+    fetch(baseUrl + '/api/documents' + suffix, { method, headers: { Authorization: 'Bearer ' + token }, body });
+
+  await t.test('Document submission, access controls and version-specific approval', async () => {
+    const owner = teacherTokens[tEarly.teacher_id].jwt;
+    const other = teacherTokens[tMid.teacher_id].jwt;
+    const form = new FormData();
+    form.set('title', 'Dars rejasi');
+    form.set('file', new Blob(['first']), 'plan.txt');
+    const created = await documentRequest('/', owner, 'POST', form);
+    assert.equal(created.status, 201);
+    documentId = (await created.json()).id;
+    const doc = '/' + documentId;
+    assert.equal((await documentRequest(doc + '/1/file', other)).status, 404);
+    assert.equal((await documentRequest(doc + '/1/approve', owner, 'POST')).status, 403);
+    assert.equal((await documentRequest(doc + '/1/approve', adminToken, 'POST')).status, 200);
+    form.set('file', new Blob(['revision']), 'plan2.txt');
+    assert.equal((await documentRequest(doc + '/versions', owner, 'POST', form)).status, 201);
+    assert.equal((await documentRequest(doc + '/versions', other, 'POST', form)).status, 404);
+    assert.equal((await documentRequest(doc + '/1/approve', adminToken, 'POST')).status, 409);
+  });
+
   await t.test('2. Early Arrival (06:30), On-Time, Late, Different Individual Schedules & Concurrent Multi-Teacher Same QR', async () => {
     const db = getDb();
     clearAttendanceRateLimits();
@@ -455,6 +478,12 @@ test('EduSphere Dynamic Teacher QR Attendance & Security Suite', async t => {
     await new Promise<void>(resolve => srv.httpServer.listen(0, '127.0.0.1', resolve));
     port = (srv.httpServer.address() as { port: number }).port;
     baseUrl = `http://127.0.0.1:${port}`;
+
+    const documentList = await (await documentRequest('/', adminToken)).json();
+    assert.equal(documentList.rows.length, 2);
+    assert.equal(documentList.rows[0].approved_at, null);
+    assert.ok(documentList.rows[1].approved_at);
+    assert.equal(await (await documentRequest('/' + documentId + '/2/file', adminToken)).text(), 'revision');
 
     const auditRes = await fetch(`${baseUrl}/api/admin/attendance/audit`, {
       headers: { Authorization: `Bearer ${adminToken}` }

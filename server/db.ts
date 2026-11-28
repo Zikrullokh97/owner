@@ -559,6 +559,23 @@ const MIGRATIONS: Array<{ version: number; name: string; sql: string }> = [
     sql: `
       UPDATE monitors SET display_mode = 'grades', grade_min = 5, grade_max = 11, grade_groups_json = '[[11,10],[9,8],[7],[5]]' WHERE monitor_number = 1;
     `
+  },
+  {
+    version: 8,
+    name: 'document_approval_versions',
+    sql: `
+      CREATE TABLE documents (
+        id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id),
+        title TEXT NOT NULL
+      );
+      CREATE TABLE document_versions (
+        document_id INTEGER NOT NULL REFERENCES documents(id), version INTEGER NOT NULL,
+        filename TEXT NOT NULL, content BLOB NOT NULL,
+        submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        approved_by INTEGER REFERENCES users(id), approved_at TEXT,
+        PRIMARY KEY (document_id, version)
+      );
+    `
   }
 ];
 

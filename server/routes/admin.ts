@@ -947,7 +947,7 @@ export function createAdminRouter(
   });
 
   // 15. Database Backup & Restore
-  router.get('/backup/download', (_req, res) => {
+  router.get('/backup/download', requireSuperOrDirector, (_req, res) => {
     const db = getDbRef();
     db.pragma('wal_checkpoint(TRUNCATE)');
     res.setHeader('Content-Type', 'application/octet-stream');
@@ -955,7 +955,7 @@ export function createAdminRouter(
     res.sendFile(DB_PATH);
   });
 
-  router.post('/backup/restore', memoryUpload.single('file'), (req, res) => {
+  router.post('/backup/restore', requireSuperOrDirector, memoryUpload.single('file'), (req, res) => {
     if (!req.file) {
       res.status(400).json({ error: 'SQLite backup file required' });
       return;

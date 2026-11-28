@@ -11,6 +11,7 @@ import { seedIfNeeded } from './seed.js';
 import { loadInitialRealPdfsIfNeeded } from './realDataLoader.js';
 import { ensureAttendanceBootstrap } from './attendanceService.js';
 import { BellEngine } from './bellEngine.js';
+import { documentsRouter } from './routes/documents.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createPublicRouter } from './routes/public.js';
 import { createAdminRouter } from './routes/admin.js';
@@ -77,6 +78,7 @@ export async function createServerApp() {
     res.json({ ok: true, time: getBishkekNow().iso, https: useDirectHttps });
   });
 
+  app.use('/api/documents', documentsRouter());
   app.use('/api/auth', createAuthRouter(db));
   app.use('/api/public', createPublicRouter(db));
   app.use('/api/teacher/attendance', createTeacherAttendanceRouter(() => getDb(), io));

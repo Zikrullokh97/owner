@@ -155,6 +155,10 @@ export const AttendPage: React.FC = () => {
         return;
       }
       localStorage.setItem(TEACHER_TOKEN_KEY, json.token);
+      if (new URLSearchParams(location.search).get('next') === 'documents') {
+        location.replace('/documents?account=teacher');
+        return;
+      }
       setAuthToken(json.token);
       setPassword('');
     } catch {
@@ -299,6 +303,7 @@ export const AttendPage: React.FC = () => {
               <span className="font-mono">{clock.dateStr}</span>
             </div>
           </div>
+          <a className="text-sm font-semibold text-blue-200" href="/documents?account=teacher">Документтер</a>
           <button
             onClick={logout}
             className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer shrink-0"

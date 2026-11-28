@@ -123,6 +123,10 @@ export const AdminPage: React.FC = () => {
         body: JSON.stringify({ username, password })
       });
       setToken(res.token);
+      if (new URLSearchParams(location.search).get('next') === 'documents') {
+        location.replace('/documents?account=staff');
+        return;
+      }
       setAuthed(true);
       setPassword('');
     } catch (err) {
@@ -288,6 +292,7 @@ export const AdminPage: React.FC = () => {
               </a>
             ))}
           </div>
+          <a className="text-sm font-semibold text-blue-200" href="/documents?account=staff">Документтер</a>
           <button
             onClick={() => {
               setToken(null);
