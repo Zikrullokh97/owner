@@ -314,6 +314,12 @@ test('EduSphere End-to-End Integration Suite', async t => {
           shiftLabel: string;
           showActiveHighlights: boolean;
           showCountdown: boolean;
+          currentLesson?: number | null;
+          currentLessonStart?: string | null;
+          currentLessonEnd?: string | null;
+          nextLesson?: number | null;
+          nextLessonStart?: string | null;
+          countdownLabel?: string;
           nextSeconds: number | null;
         };
       };
@@ -359,6 +365,10 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.equal(brk.shiftStatus.activeShift, 1);
     assert.equal(brk.shiftStatus.schoolDayStatus.phase, 'break');
     assert.equal(brk.shiftStatus.schoolDayStatus.label, 'Тыныгуу');
+    assert.equal(brk.shiftStatus.schoolDayStatus.countdownLabel, 'Кийинки сабакка');
+    assert.equal(brk.shiftStatus.schoolDayStatus.nextLesson, 2);
+    assert.equal(brk.shiftStatus.schoolDayStatus.nextLessonStart, '08:50');
+    assert.equal(brk.shiftStatus.schoolDayStatus.nextSeconds, 180);
 
     // C. Exact 12:59:59 -> Shift 1 across all 3 displays (no mixing!)
     const [d1Before, d2Before, d3Before] = await Promise.all([
@@ -373,7 +383,13 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.ok(d2Before.classes.every(c => c.shift === 1 && c.grade >= 1 && c.grade <= 5));
     assert.ok(d3Before.classes.every(c => c.shift === 1 && c.grade >= 5 && c.grade <= 11));
     assert.equal(d3Before.shiftStatus.schoolDayStatus.phase, 'in_lesson');
-    assert.equal(d3Before.shiftStatus.schoolDayStatus.label, '1-смена');
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.label, 'Сабак жүрүп жатат');
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.shiftLabel, '1-смена');
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.countdownLabel, 'Сабактын бүтүшүнө');
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.currentLesson, 6);
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.currentLessonStart, '12:15');
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.currentLessonEnd, '13:00');
+    assert.equal(d3Before.shiftStatus.schoolDayStatus.nextSeconds, 1);
     assert.equal(d3Before.shiftStatus.schoolDayStatus.showActiveHighlights, true);
 
     // Verify Shift 1 strict grade-based pages on Display 3:
@@ -403,7 +419,10 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.ok(d2After.classes.every(c => c.shift === 2 && c.grade >= 1 && c.grade <= 5));
     assert.ok(d3After.classes.every(c => c.shift === 2 && c.grade >= 5 && c.grade <= 11));
     assert.equal(d3After.shiftStatus.schoolDayStatus.phase, 'in_lesson');
-    assert.equal(d3After.shiftStatus.schoolDayStatus.label, '2-смена');
+    assert.equal(d3After.shiftStatus.schoolDayStatus.label, 'Сабак жүрүп жатат');
+    assert.equal(d3After.shiftStatus.schoolDayStatus.shiftLabel, '2-смена');
+    assert.equal(d3After.shiftStatus.schoolDayStatus.countdownLabel, 'Сабактын бүтүшүнө');
+    assert.equal(d3After.shiftStatus.schoolDayStatus.currentLesson, 1);
     assert.ok(d3After.allMonitorClasses.some(c => c.shift === 1) && d3After.allMonitorClasses.some(c => c.shift === 2));
 
     // Verify Shift 2 strict grade-based pages on Display 3:
@@ -421,10 +440,75 @@ test('EduSphere End-to-End Integration Suite', async t => {
     );
 
     // Verify full 4-page order [11,10] -> [9,8] -> [7] -> [5] and subpage splitting without mixing grade groups
-    const { buildGradeGroupPages } = await import('../server/scheduleHelper.js');
+    const { buildGradeGroupPages, computeClassRowLessonStates } = await import('../server/scheduleHelper.js');
     const all4Pages = buildGradeGroupPages(d3After.allMonitorClasses, [[11, 10], [9, 8], [7], [5]], 12);
     assert.equal(all4Pages.length, 4);
     assert.deepEqual(all4Pages.map(p => p.grades), [[11, 10], [9, 8], [7], [5]]);
+
+    // Verify independent per-class lesson status calculation (completed, active, next_upcoming, future, empty)
+    // and handling of different lesson times for different classes & missing times
+    const entriesA = new Map([
+      [1, { subject_name: 'Алгебра', start_time: '08:00', end_time: '08:45', status: 'normal' }],
+      [2, { subject_name: 'Физика', start_time: '08:50', end_time: '09:35', status: 'normal' }],
+      [3, { subject_name: 'Тарых', start_time: '09:40', end_time: '10:25', status: 'normal' }],
+      [4, { subject_name: 'Химия', start_time: '10:35', end_time: '11:20', status: 'normal' }]
+    ]);
+    const entriesB = new Map([
+      // Class B starts later at 09:40 (e.g. primary 1А(12) starts at 11:20) and has missing time on lesson 5
+      [1, { subject_name: 'Математика', start_time: '09:40', end_time: '10:25', status: 'normal' }],
+      [2, { subject_name: 'Окуу', start_time: '10:35', end_time: '11:20', status: 'normal' }],
+      [5, { subject_name: 'Сүрөт', start_time: '', end_time: '', status: 'normal' }]
+    ]);
+
+    // At 09:00:00 (32400s):
+    // Class A: lesson 1 completed, lesson 2 active (08:50<=09:00<09:35), lesson 3 next_upcoming, lesson 4 future, lesson 5&6 empty
+    const statesA = computeClassRowLessonStates({
+      classId: 1,
+      nowSec: 9 * 3600,
+      allowHighlights: true,
+      entriesByLesson: entriesA,
+      periodsByLesson: new Map()
+    });
+    assert.equal(statesA[1].state, 'completed');
+    assert.equal(statesA[2].state, 'active');
+    assert.equal(statesA[3].state, 'next_upcoming');
+    assert.equal(statesA[4].state, 'future');
+    assert.equal(statesA[5].state, 'empty');
+
+    // At the exact same time 09:00:00:
+    // Class B: lesson 1 (09:40) is next_upcoming (NOT active!), lesson 2 is future, lesson 5 (missing time) is future (safe)
+    const statesB = computeClassRowLessonStates({
+      classId: 2,
+      nowSec: 9 * 3600,
+      allowHighlights: true,
+      entriesByLesson: entriesB,
+      periodsByLesson: new Map()
+    });
+    assert.equal(statesB[1].state, 'next_upcoming');
+    assert.equal(statesB[2].state, 'future');
+    assert.equal(statesB[5].state, 'future');
+
+    // Exact lessonEnd boundary 09:35:00 (34500s): lesson 2 is completed (lessonStart <= currentTime < lessonEnd)
+    const statesAtEnd = computeClassRowLessonStates({
+      classId: 1,
+      nowSec: 9 * 3600 + 35 * 60,
+      allowHighlights: true,
+      entriesByLesson: entriesA,
+      periodsByLesson: new Map()
+    });
+    assert.equal(statesAtEnd[2].state, 'completed');
+    assert.equal(statesAtEnd[3].state, 'next_upcoming');
+
+    // When allowHighlights is false (weekend, holiday, after school hours): no lesson is active or completed
+    const statesHoliday = computeClassRowLessonStates({
+      classId: 1,
+      nowSec: 9 * 3600,
+      allowHighlights: false,
+      entriesByLesson: entriesA,
+      periodsByLesson: new Map()
+    });
+    assert.equal(statesHoliday[1].state, 'future');
+    assert.equal(statesHoliday[2].state, 'future');
 
     const splitSubpages = buildGradeGroupPages(d3After.allMonitorClasses, [[11, 10], [9, 8], [7], [5]], 5);
     // [11,10]=4 (1p), [9,8]=8 (2p), [7]=9 (2p), [5]=6 (2p) -> 7 subpages, never mixing grade groups!

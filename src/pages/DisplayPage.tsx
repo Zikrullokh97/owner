@@ -27,6 +27,12 @@ interface SchoolDayStatus {
   shiftLabel: string;
   showActiveHighlights: boolean;
   showCountdown: boolean;
+  currentLesson?: number | null;
+  currentLessonStart?: string | null;
+  currentLessonEnd?: string | null;
+  nextLesson?: number | null;
+  nextLessonStart?: string | null;
+  countdownLabel?: string;
   nextSeconds: number | null;
   nextLabel: string;
 }
@@ -252,11 +258,14 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
 
   const fetchDisplayData = async () => {
     try {
-      const res = await fetch(`/api/public/display/${monitorNumber}`);
+      const query = typeof window !== 'undefined' ? window.location.search : '';
+      const res = await fetch(`/api/public/display/${monitorNumber}${query}`);
       if (!res.ok) return;
       const json = (await res.json()) as DisplayPayload;
       setData(json);
-      setClockOffsetMs(json.serverEpochMs - Date.now());
+      const offset = json.serverEpochMs - Date.now();
+      setClockOffsetMs(offset);
+      setClock(getBishkekClientClock(offset));
       localStorage.setItem(cacheKey, JSON.stringify(json));
     } catch {
       // Keep cached data during network outage
@@ -298,7 +307,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     };
   }, [monitorNumber]);
 
-  // Real-time 1-second Asia/Bishkek clock
+  // Real-time 1-second server-synchronized Asia/Bishkek clock
   useEffect(() => {
     const timer = setInterval(() => {
       setClock(getBishkekClientClock(clockOffsetMs));
@@ -433,13 +442,22 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     const shiftLabel = `${liveActiveShift}-смена`;
     const isHoliday = Boolean(data?.shiftStatus?.isHoliday);
     const isWeekend = Boolean(data?.shiftStatus?.isWeekend);
-    if (isHoliday) {
+    // Edge case: if a future school day's timetable is displayed (e.g. Monday preview on a weekend), never highlight as active!
+    const isFutureDayPreview = Boolean(data?.dayOfWeek && clock.dayOfWeek !== data.dayOfWeek);
+
+    if (isHoliday || isFutureDayPreview) {
       return {
         phase: isWeekend ? 'weekend' : 'holiday',
         label: data?.shiftStatus?.holidayTitle || t(lang, 'holiday'),
         shiftLabel,
         showActiveHighlights: false,
         showCountdown: false,
+        currentLesson: null,
+        currentLessonStart: null,
+        currentLessonEnd: null,
+        nextLesson: null,
+        nextLessonStart: null,
+        countdownLabel: '',
         nextSeconds: null,
         nextLabel: ''
       };
@@ -447,7 +465,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
 
     const nowSec = clock.secondsOfDay;
     const activeIds = new Set(activeShiftClasses.map(c => c.id));
-    const windows: Array<{ st: number; et: number; lessonNumber: number }> = [];
+    const windows: Array<{ st: number; et: number; lessonNumber: number; stStr: string; etStr: string }> = [];
     const seen = new Set<string>();
 
     for (const e of data?.entries || []) {
@@ -456,7 +474,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       const st = toSec(e.start_time);
       const et = toSec(e.end_time);
       if (st > 0 && et > st) {
-        windows.push({ st, et, lessonNumber: e.lesson_number });
+        windows.push({ st, et, lessonNumber: e.lesson_number, stStr: e.start_time, etStr: e.end_time });
         seen.add(`${e.class_id}_${e.lesson_number}`);
       }
     }
@@ -469,7 +487,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       const st = toSec(p.start_time);
       const et = toSec(p.end_time);
       if (st > 0 && et > st) {
-        windows.push({ st, et, lessonNumber: p.lesson_number });
+        windows.push({ st, et, lessonNumber: p.lesson_number, stStr: p.start_time, etStr: p.end_time });
       }
     }
 
@@ -478,7 +496,9 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
         if (b.lesson_number < 1 || b.lesson_number > 6) continue;
         const st = toSec(b.start_time);
         const et = toSec(b.end_time);
-        if (st > 0 && et > st) windows.push({ st, et, lessonNumber: b.lesson_number });
+        if (st > 0 && et > st) {
+          windows.push({ st, et, lessonNumber: b.lesson_number, stStr: b.start_time, etStr: b.end_time });
+        }
       }
     }
 
@@ -490,6 +510,12 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
           shiftLabel,
           showActiveHighlights: false,
           showCountdown: false,
+          currentLesson: null,
+          currentLessonStart: null,
+          currentLessonEnd: null,
+          nextLesson: null,
+          nextLessonStart: null,
+          countdownLabel: '',
           nextSeconds: null,
           nextLabel: ''
         }
@@ -497,24 +523,34 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     }
 
     let firstStart = Infinity;
+    let firstStartStr = '08:00';
     let lastEnd = -1;
     let activeEndSoonest = Infinity;
     let activeLessonNum: number | null = null;
+    let activeStartStr: string | null = null;
+    let activeEndStr: string | null = null;
     let nextStartSoonest = Infinity;
     let nextStartLessonNum: number | null = null;
+    let nextStartStr: string | null = null;
 
     for (const w of windows) {
-      if (w.st < firstStart) firstStart = w.st;
+      if (w.st < firstStart) {
+        firstStart = w.st;
+        firstStartStr = w.stStr;
+      }
       if (w.et > lastEnd) lastEnd = w.et;
       if (nowSec >= w.st && nowSec < w.et) {
         if (w.et < activeEndSoonest) {
           activeEndSoonest = w.et;
           activeLessonNum = w.lessonNumber;
+          activeStartStr = w.stStr;
+          activeEndStr = w.etStr;
         }
       } else if (nowSec < w.st) {
         if (w.st < nextStartSoonest) {
           nextStartSoonest = w.st;
           nextStartLessonNum = w.lessonNumber;
+          nextStartStr = w.stStr;
         }
       }
     }
@@ -532,6 +568,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       shift1Start = minS1 < Infinity ? Math.min(firstStart, minS1) : Math.min(firstStart, 8 * 3600);
     }
 
+    // 1. Before lessons: «Сабактар баштала элек»
     if (nowSec < shift1Start) {
       return {
         phase: 'before_lessons',
@@ -539,11 +576,18 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
         shiftLabel,
         showActiveHighlights: false,
         showCountdown: true,
+        currentLesson: null,
+        currentLessonStart: null,
+        currentLessonEnd: null,
+        nextLesson: 1,
+        nextLessonStart: firstStartStr,
+        countdownLabel: 'Кийинки сабакка',
         nextSeconds: Math.max(0, firstStart - nowSec),
-        nextLabel: '1-сабак башталышы'
+        nextLabel: `Кийинки сабакка (${firstStartStr})`
       };
     }
 
+    // 2. After final lesson: «Бүгүнкү сабактар аяктады» (stop active lesson highlighting after school hours)
     const isEndOfDay =
       nowSec >= lastEnd && (liveActiveShift >= 2 || shiftMode === '1' || shiftMode === '2' || shiftMode === '3');
     if (isEndOfDay) {
@@ -553,33 +597,73 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
         shiftLabel,
         showActiveHighlights: false,
         showCountdown: false,
+        currentLesson: null,
+        currentLessonStart: null,
+        currentLessonEnd: null,
+        nextLesson: null,
+        nextLessonStart: null,
+        countdownLabel: '',
         nextSeconds: null,
         nextLabel: ''
       };
     }
 
+    // 3. Active lesson: «Сабак жүрүп жатат» + «Сабактын бүтүшүнө»
     if (activeLessonNum !== null && activeEndSoonest < Infinity) {
       return {
         phase: 'in_lesson',
-        label: shiftLabel,
+        label: 'Сабак жүрүп жатат',
         shiftLabel,
         showActiveHighlights: true,
         showCountdown: true,
+        currentLesson: activeLessonNum,
+        currentLessonStart: activeStartStr,
+        currentLessonEnd: activeEndStr,
+        nextLesson: nextStartLessonNum,
+        nextLessonStart: nextStartStr,
+        countdownLabel: 'Сабактын бүтүшүнө',
         nextSeconds: Math.max(0, activeEndSoonest - nowSec),
-        nextLabel: `${activeLessonNum}-сабак аягы`
+        nextLabel: `${activeLessonNum}-сабак (${activeStartStr}–${activeEndStr})`
       };
     }
 
+    // 4. Break: «Тыныгуу» + «Кийинки сабакка»
     return {
       phase: 'break',
       label: 'Тыныгуу',
       shiftLabel,
       showActiveHighlights: true,
       showCountdown: nextStartSoonest < Infinity,
+      currentLesson: null,
+      currentLessonStart: null,
+      currentLessonEnd: null,
+      nextLesson: nextStartLessonNum,
+      nextLessonStart: nextStartStr,
+      countdownLabel: 'Кийинки сабакка',
       nextSeconds: nextStartSoonest < Infinity ? Math.max(0, nextStartSoonest - nowSec) : null,
-      nextLabel: nextStartLessonNum !== null ? `${nextStartLessonNum}-сабак башталышы` : ''
+      nextLabel: nextStartLessonNum !== null ? `${nextStartLessonNum}-сабак (${nextStartStr})` : ''
     };
-  }, [data, activeShiftClasses, clock.secondsOfDay, liveActiveShift, shiftMode, lang]);
+  }, [data, activeShiftClasses, clock.secondsOfDay, clock.dayOfWeek, liveActiveShift, shiftMode, lang]);
+
+  // Only highlight a column header if EVERY visible class on the current page is actively attending that lesson
+  const activeColumnHeaders = useMemo(() => {
+    const map: Record<number, boolean> = {};
+    if (!liveDayStatus.showActiveHighlights || visibleClasses.length === 0) return map;
+    const nowSec = clock.secondsOfDay;
+
+    for (const lessonNum of SIX_LESSONS) {
+      const allAttending = visibleClasses.every(cls => {
+        const entry = entryMap.get(`${cls.id}_${lessonNum}`);
+        if (!entry || !entry.subject_name || entry.status === 'cancelled') return false;
+        const period = periodMap.get(`${cls.id}_${lessonNum}`);
+        const st = toSec(entry.start_time || period?.start_time || '');
+        const et = toSec(entry.end_time || period?.end_time || '');
+        return st >= 0 && et > st && nowSec >= st && nowSec < et;
+      });
+      map[lessonNum] = allAttending;
+    }
+    return map;
+  }, [liveDayStatus.showActiveHighlights, visibleClasses, clock.secondsOfDay, entryMap, periodMap]);
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -594,10 +678,10 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   const priorityAnnouncements = (data?.announcements || []).filter(a => a.priority === 'high');
   const normalAnnouncements = (data?.announcements || []).filter(a => a.priority !== 'high');
 
-  // Increase font sizes dynamically when fewer classes are displayed on the current grade-group page!
+  // Increase font sizes dynamically when fewer classes are displayed on the current grade-group page
   const rowCount = visibleClasses.length;
-  const isSpaciousPage = rowCount > 0 && rowCount <= 4; // e.g., Page 1: Grades 11 & 10 (4 classes)
-  const isMediumPage = rowCount >= 5 && rowCount <= 6;   // e.g., Grade 5 (6 classes)
+  const isSpaciousPage = rowCount > 0 && rowCount <= 4;
+  const isMediumPage = rowCount >= 5 && rowCount <= 6;
 
   const classColSizeCls = isSpaciousPage
     ? 'text-sm xl:text-xl'
@@ -630,9 +714,9 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
 
   const statusBadgeCls =
     liveDayStatus.phase === 'in_lesson'
-      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+      ? 'bg-[#14553E] border-[#4ADE80] text-[#86EFAC]'
       : liveDayStatus.phase === 'break'
-      ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+      ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
       : liveDayStatus.phase === 'holiday' || liveDayStatus.phase === 'weekend'
       ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
       : 'bg-slate-700/60 border-slate-500/50 text-slate-200';
@@ -657,11 +741,20 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
               <span className="px-2 py-0.5 rounded bg-indigo-500/25 text-indigo-100 font-bold">
                 {liveDayStatus.shiftLabel}
               </span>
-              {liveDayStatus.label !== liveDayStatus.shiftLabel && (
-                <span className={`px-2 py-0.5 rounded border font-bold ${statusBadgeCls}`}>
-                  {liveDayStatus.label}
-                </span>
-              )}
+
+              {/* Live Status Badge: Сабак жүрүп жатат / Тыныгуу / Сабактар баштала элек / Бүгүнкү сабактар аяктады */}
+              <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border font-bold ${statusBadgeCls}`}>
+                {liveDayStatus.phase === 'in_lesson' && (
+                  <span className="w-2 h-2 rounded-full bg-[#4ADE80] shrink-0" />
+                )}
+                {liveDayStatus.label}
+                {liveDayStatus.phase === 'in_lesson' && liveDayStatus.currentLesson && (
+                  <span className="font-mono font-extrabold">
+                    • {liveDayStatus.currentLesson}-сабак ({liveDayStatus.currentLessonStart}–{liveDayStatus.currentLessonEnd})
+                  </span>
+                )}
+              </span>
+
               <span>•</span>
               <span className="font-semibold text-slate-200">
                 {getDayName(lang, data?.dayOfWeek || clock.dayOfWeek || 1)}
@@ -729,16 +822,43 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
           </div>
         </div>
 
-        {/* Right: Countdown + Bishkek Clock + Network Status */}
+        {/* Right: Live Countdown (Сабактын бүтүшүнө / Кийинки сабакка) + Bishkek Clock + Network Status */}
         <div className="flex items-center gap-3 xl:gap-4 shrink-0">
           {liveDayStatus.showCountdown && liveDayStatus.nextSeconds !== null && (
-            <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-slate-900/90 border border-slate-700/80">
-              <Clock className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div
+              className={`flex items-center gap-2.5 px-3 py-1 rounded-xl border ${
+                liveDayStatus.phase === 'in_lesson'
+                  ? 'bg-[#14553E]/80 border-[#4ADE80]'
+                  : liveDayStatus.phase === 'break'
+                  ? 'bg-amber-500/15 border-amber-400/60'
+                  : 'bg-slate-900/90 border-slate-700/80'
+              }`}
+            >
+              <Clock
+                className={`w-4 h-4 shrink-0 ${
+                  liveDayStatus.phase === 'in_lesson'
+                    ? 'text-[#86EFAC]'
+                    : liveDayStatus.phase === 'break'
+                    ? 'text-amber-300'
+                    : 'text-sky-300'
+                }`}
+              />
               <div className="text-right">
-                <div className="text-[10px] tracking-wide text-slate-400 leading-none">
-                  {liveDayStatus.nextLabel}
+                <div className="text-[10px] font-bold tracking-wide text-slate-200 leading-none">
+                  {liveDayStatus.countdownLabel || 'Сабактын бүтүшүнө'}
+                  {liveDayStatus.nextLessonStart && liveDayStatus.phase !== 'in_lesson' && (
+                    <span className="ml-1 font-mono text-amber-200">({liveDayStatus.nextLessonStart})</span>
+                  )}
                 </div>
-                <div className="text-base xl:text-xl font-mono font-bold text-emerald-400 leading-tight">
+                <div
+                  className={`text-base xl:text-xl font-mono font-extrabold leading-tight ${
+                    liveDayStatus.phase === 'in_lesson'
+                      ? 'text-[#86EFAC]'
+                      : liveDayStatus.phase === 'break'
+                      ? 'text-amber-300'
+                      : 'text-sky-300'
+                  }`}
+                >
                   {formatCountdown(liveDayStatus.nextSeconds)}
                 </div>
               </div>
@@ -793,19 +913,31 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
             <div className="px-1.5 py-1.5 xl:py-2 text-center font-bold text-xs xl:text-sm text-slate-200 border-r border-slate-800 flex items-center justify-center">
               {t(lang, 'classCol')}
             </div>
-            {SIX_LESSONS.map(lessonNum => (
-              <div
-                key={lessonNum}
-                className="px-1.5 py-1.5 xl:py-2 text-center border-r last:border-r-0 border-slate-800"
-              >
-                <div className="text-xs xl:text-sm font-bold text-white">
-                  {lessonNum}-{t(lang, 'lesson')}
+            {SIX_LESSONS.map(lessonNum => {
+              const colAllActive = Boolean(activeColumnHeaders[lessonNum]);
+              return (
+                <div
+                  key={lessonNum}
+                  className={`px-1.5 py-1.5 xl:py-2 text-center border-r last:border-r-0 border-slate-800 ${
+                    colAllActive ? 'bg-[#14553E] ring-1 ring-inset ring-[#4ADE80]' : ''
+                  }`}
+                >
+                  <div
+                    className={`text-xs xl:text-sm font-bold flex items-center justify-center gap-1.5 ${
+                      colAllActive ? 'text-[#86EFAC]' : 'text-white'
+                    }`}
+                  >
+                    {colAllActive && <span className="w-2 h-2 rounded-full bg-[#4ADE80] shrink-0" />}
+                    <span>
+                      {lessonNum}-{t(lang, 'lesson')}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
-          {/* Class Rows — Dynamic row heights, full subject names, 3 separate lines, zero clipping */}
+          {/* Class Rows — Per-class independent lesson status highlighting & 3-line cells */}
           <div ref={tableBodyRef} className="flex-1 min-h-0 overflow-hidden flex flex-col">
             {visibleClasses.length === 0 ? (
               <div className="flex-1 flex items-center justify-center text-slate-400 text-sm">
@@ -817,131 +949,212 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                 className="flex-1 min-h-0 grid divide-y divide-slate-800/80 transition-opacity duration-200"
                 style={{ gridTemplateRows: `repeat(${visibleClasses.length}, minmax(0, 1fr))` }}
               >
-                {visibleClasses.map(cls => (
-                  <div
-                    key={cls.id}
-                    className="grid grid-cols-[84px_repeat(6,minmax(0,1fr))] xl:grid-cols-[106px_repeat(6,minmax(0,1fr))] min-h-0 overflow-hidden"
-                  >
-                    <div
-                      className={`px-1.5 flex items-center justify-center text-center font-extrabold text-indigo-200 bg-[#0D1834] border-r border-slate-800 leading-tight break-words ${classColSizeCls}`}
-                    >
-                      {cls.name}
-                    </div>
+                {visibleClasses.map(cls => {
+                  const nowSec = clock.secondsOfDay;
+                  const allowHighlights = liveDayStatus.showActiveHighlights;
 
-                    {SIX_LESSONS.map(lessonNum => {
-                      const entry = entryMap.get(`${cls.id}_${lessonNum}`);
-                      const period = periodMap.get(`${cls.id}_${lessonNum}`);
-                      const startTime = entry?.start_time || period?.start_time || '';
-                      const endTime = entry?.end_time || period?.end_time || '';
+                  // Find the single immediately next upcoming lesson for this specific class
+                  let nextUpcomingLessonNum: number | null = null;
+                  let nextUpcomingStartSec = Infinity;
 
-                      // Determine lesson status individually per class from its actual start/end times
-                      const stSec = toSec(startTime);
-                      const etSec = toSec(endTime);
-                      const nowSec = clock.secondsOfDay;
-                      const hasTime = stSec >= 0 && etSec > stSec;
-
-                      const allowHighlights = liveDayStatus.showActiveHighlights;
-                      const isActive = allowHighlights && hasTime && nowSec >= stSec && nowSec < etSec;
-                      const isCompleted = allowHighlights && hasTime && nowSec >= etSec;
-                      const isUpcoming = allowHighlights && hasTime && nowSec < stSec;
-
-                      let cellClass = 'bg-transparent';
-                      if (entry && entry.subject_name) {
-                        if (entry.status === 'cancelled') {
-                          cellClass = 'bg-rose-500/20 border border-rose-500/50';
-                        } else if (entry.status === 'substitution') {
-                          cellClass = 'bg-amber-500/20 border border-amber-400/50';
-                        } else if (isActive) {
-                          cellClass = 'bg-emerald-500/25 border border-emerald-400/80 ring-1 ring-inset ring-emerald-400/40';
-                        } else if (isCompleted) {
-                          cellClass = 'bg-slate-800/45 opacity-75';
-                        } else if (isUpcoming) {
-                          cellClass = 'bg-blue-500/10 border border-blue-500/20';
-                        }
+                  if (allowHighlights) {
+                    for (const l of SIX_LESSONS) {
+                      const ent = entryMap.get(`${cls.id}_${l}`);
+                      if (!ent || !ent.subject_name || ent.status === 'cancelled') continue;
+                      const per = periodMap.get(`${cls.id}_${l}`);
+                      const st = toSec(ent.start_time || per?.start_time || '');
+                      const et = toSec(ent.end_time || per?.end_time || '');
+                      if (st >= 0 && et > st && st > nowSec && st < nextUpcomingStartSec) {
+                        nextUpcomingStartSec = st;
+                        nextUpcomingLessonNum = l;
                       }
+                    }
+                  }
 
-                      const groups = entry?.groups || [];
-                      const hasGroups = groups.length > 1;
-                      // Always preserve full original subject name — NEVER use truncated subject_short!
-                      const fullSubject = entry?.subject_name || '';
+                  return (
+                    <div
+                      key={cls.id}
+                      className="grid grid-cols-[84px_repeat(6,minmax(0,1fr))] xl:grid-cols-[106px_repeat(6,minmax(0,1fr))] min-h-0 overflow-hidden"
+                    >
+                      <div
+                        className={`px-1.5 flex items-center justify-center text-center font-extrabold text-indigo-200 bg-[#0D1834] border-r border-slate-800 leading-tight break-words ${classColSizeCls}`}
+                      >
+                        {cls.name}
+                      </div>
 
-                      return (
-                        <div
-                          key={lessonNum}
-                          className={`px-2 py-1 border-r last:border-r-0 border-slate-800/70 flex flex-col justify-center gap-0.5 min-w-0 min-h-0 overflow-hidden ${cellClass}`}
-                        >
-                          {entry && fullSubject ? (
-                            <>
-                              {/* Line 1: Full Subject Name (never truncated, natural multiline wrapping) */}
-                              <div
-                                className={`font-bold whitespace-normal break-words leading-[1.15] ${subjSizeCls} ${
-                                  entry.status === 'cancelled'
-                                    ? 'line-through text-rose-200'
-                                    : entry.status === 'substitution'
-                                    ? 'text-amber-200'
-                                    : isActive
-                                    ? 'text-emerald-100'
-                                    : 'text-white'
-                                }`}
-                              >
-                                {fullSubject}
-                              </div>
+                      {SIX_LESSONS.map(lessonNum => {
+                        const entry = entryMap.get(`${cls.id}_${lessonNum}`);
+                        const period = periodMap.get(`${cls.id}_${lessonNum}`);
+                        const startTime = entry?.start_time || period?.start_time || '';
+                        const endTime = entry?.end_time || period?.end_time || '';
 
-                              {/* Line 2: Lesson Time on its own separate line */}
-                              {showTime && startTime && (
-                                <div className={`font-mono text-indigo-200/80 leading-tight ${metaLineCls}`}>
-                                  {startTime}
-                                  {endTime ? `–${endTime}` : ''}
+                        // Determine lesson status independently for this class: lessonStart <= currentTime < lessonEnd
+                        const stSec = toSec(startTime);
+                        const etSec = toSec(endTime);
+                        const hasTime = stSec >= 0 && etSec > stSec;
+
+                        const isActive =
+                          allowHighlights &&
+                          Boolean(entry?.subject_name) &&
+                          entry?.status !== 'cancelled' &&
+                          hasTime &&
+                          nowSec >= stSec &&
+                          nowSec < etSec;
+
+                        const isCompleted =
+                          allowHighlights &&
+                          Boolean(entry?.subject_name) &&
+                          entry?.status !== 'cancelled' &&
+                          hasTime &&
+                          nowSec >= etSec;
+
+                        const isNextUpcoming =
+                          allowHighlights &&
+                          Boolean(entry?.subject_name) &&
+                          entry?.status !== 'cancelled' &&
+                          hasTime &&
+                          lessonNum === nextUpcomingLessonNum;
+
+                        // Color scheme using inset rings so cell dimensions NEVER change when status changes
+                        let cellClass = 'bg-transparent';
+                        if (entry && entry.subject_name) {
+                          if (entry.status === 'cancelled') {
+                            cellClass = 'bg-rose-500/20 ring-1 ring-inset ring-rose-500/50';
+                          } else if (isActive) {
+                            cellClass = 'bg-[#14553E] ring-2 ring-inset ring-[#4ADE80]';
+                          } else if (entry.status === 'substitution') {
+                            cellClass = 'bg-amber-500/20 ring-1 ring-inset ring-amber-400/50';
+                          } else if (isCompleted) {
+                            cellClass = 'bg-slate-800/45 opacity-70';
+                          } else if (isNextUpcoming) {
+                            cellClass = 'bg-blue-500/15 ring-1 ring-inset ring-blue-400/35';
+                          } else {
+                            // Future lessons (and unhighlighted mode): existing dark background
+                            cellClass = 'bg-transparent';
+                          }
+                        }
+
+                        const groups = entry?.groups || [];
+                        const hasGroups = groups.length > 1;
+                        const fullSubject = entry?.subject_name || '';
+
+                        return (
+                          <div
+                            key={lessonNum}
+                            className={`px-2 py-1 border-r last:border-r-0 border-slate-800/70 flex flex-col justify-center gap-0.5 min-w-0 min-h-0 overflow-hidden ${cellClass}`}
+                          >
+                            {entry && fullSubject ? (
+                              <>
+                                {/* Line 1: Full Subject Name + Small Active Lesson Indicator */}
+                                <div className="flex items-start justify-between gap-1 min-w-0">
+                                  <div
+                                    className={`font-bold whitespace-normal break-words leading-[1.15] ${subjSizeCls} ${
+                                      entry.status === 'cancelled'
+                                        ? 'line-through text-rose-200'
+                                        : isActive
+                                        ? 'text-[#86EFAC]'
+                                        : entry.status === 'substitution'
+                                        ? 'text-amber-200'
+                                        : isCompleted
+                                        ? 'text-slate-400'
+                                        : isNextUpcoming
+                                        ? 'text-sky-100'
+                                        : 'text-white'
+                                    }`}
+                                  >
+                                    {fullSubject}
+                                  </div>
+                                  {isActive && (
+                                    <span
+                                      title="Сабак жүрүп жатат"
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0D3B2A] border border-[#4ADE80]/70 text-[#86EFAC] text-[9px] xl:text-[10px] font-extrabold shrink-0 leading-none"
+                                    >
+                                      <span className="w-1.5 h-1.5 rounded-full bg-[#4ADE80]" />
+                                      Азыр
+                                    </span>
+                                  )}
                                 </div>
-                              )}
 
-                              {/* Line 3: Teacher Name on its own separate line */}
-                              {hasGroups ? (
-                                showTeacher ? (
-                                  <div className={`text-slate-300 leading-tight whitespace-normal break-words ${metaLineCls}`}>
-                                    {groups
-                                      .map(g => `${g.group_number ? `${g.group_number}-топ: ` : ''}${g.teacher_short || ''}`)
-                                      .filter(Boolean)
-                                      .join(' • ')}
+                                {/* Line 2: Lesson Time on its own separate line */}
+                                {showTime && startTime && (
+                                  <div
+                                    className={`font-mono leading-tight ${metaLineCls} ${
+                                      isActive
+                                        ? 'text-[#86EFAC] font-bold'
+                                        : isCompleted
+                                        ? 'text-slate-500'
+                                        : 'text-indigo-200/80'
+                                    }`}
+                                  >
+                                    {startTime}
+                                    {endTime ? `–${endTime}` : ''}
                                   </div>
+                                )}
+
+                                {/* Line 3: Teacher Name on its own separate line */}
+                                {hasGroups ? (
+                                  showTeacher ? (
+                                    <div
+                                      className={`leading-tight whitespace-normal break-words ${metaLineCls} ${
+                                        isActive
+                                          ? 'text-[#86EFAC]/95 font-medium'
+                                          : isCompleted
+                                          ? 'text-slate-500'
+                                          : 'text-slate-300'
+                                      }`}
+                                    >
+                                      {groups
+                                        .map(g => `${g.group_number ? `${g.group_number}-топ: ` : ''}${g.teacher_short || ''}`)
+                                        .filter(Boolean)
+                                        .join(' • ')}
+                                    </div>
+                                  ) : (
+                                    <div className={`text-slate-300/80 leading-tight ${metaLineCls}`}>
+                                      {groups
+                                        .map(g => (g.group_number ? `${g.group_number}-топ` : ''))
+                                        .filter(Boolean)
+                                        .join(' / ')}
+                                    </div>
+                                  )
                                 ) : (
-                                  <div className={`text-slate-300/80 leading-tight ${metaLineCls}`}>
-                                    {groups
-                                      .map(g => (g.group_number ? `${g.group_number}-топ` : ''))
-                                      .filter(Boolean)
-                                      .join(' / ')}
-                                  </div>
-                                )
-                              ) : (
-                                showTeacher && (
-                                  <div className={`text-slate-300/95 leading-tight whitespace-normal break-words ${metaLineCls}`}>
-                                    {entry.status === 'cancelled' ? (
-                                      <span className="text-rose-300 font-semibold">{t(lang, 'cancelled')}</span>
-                                    ) : entry.status === 'substitution' ? (
-                                      <span className="text-amber-300 font-medium">
-                                        ↻ {entry.sub_teacher_short || entry.teacher_short}
-                                      </span>
-                                    ) : (
-                                      entry.teacher_short
-                                    )}
-                                  </div>
-                                )
-                              )}
-                            </>
-                          ) : (
-                            <span className="text-xs text-slate-600 text-center">—</span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ))}
+                                  showTeacher && (
+                                    <div
+                                      className={`leading-tight whitespace-normal break-words ${metaLineCls} ${
+                                        isActive
+                                          ? 'text-[#86EFAC]/95 font-medium'
+                                          : isCompleted
+                                          ? 'text-slate-500'
+                                          : 'text-slate-300/95'
+                                      }`}
+                                    >
+                                      {entry.status === 'cancelled' ? (
+                                        <span className="text-rose-300 font-semibold">{t(lang, 'cancelled')}</span>
+                                      ) : entry.status === 'substitution' ? (
+                                        <span className="text-amber-300 font-medium">
+                                          ↻ {entry.sub_teacher_short || entry.teacher_short}
+                                        </span>
+                                      ) : (
+                                        entry.teacher_short
+                                      )}
+                                    </div>
+                                  )
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-xs text-slate-600 text-center">—</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
         </div>
 
-        {/* 20% Persistent Teacher QR Attendance Panel (never resets countdown when pages rotate or shifts switch) */}
+        {/* 20% Persistent Teacher QR Attendance Panel (never resets countdown when pages rotate or lesson status updates) */}
         <QrAttendancePanel
           monitorNumber={monitorNumber}
           connected={connected}

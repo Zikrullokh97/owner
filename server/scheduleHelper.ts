@@ -32,8 +32,93 @@ export interface SchoolDayStatus {
   shiftLabel: string;
   showActiveHighlights: boolean;
   showCountdown: boolean;
+  currentLesson: number | null;
+  currentLessonStart: string | null;
+  currentLessonEnd: string | null;
+  nextLesson: number | null;
+  nextLessonStart: string | null;
+  countdownLabel: string;
   nextSeconds: number | null;
   nextLabel: string;
+}
+
+export type CellHighlightState = 'active' | 'completed' | 'next_upcoming' | 'future' | 'empty' | 'cancelled' | 'substitution';
+
+/**
+ * Pure per-class lesson status calculator for lessons 1..6.
+ * A lesson is active ONLY when: lessonStart <= currentTime < lessonEnd (and allowHighlights is true).
+ * Distinguishes: completed (muted gray), active (#14553E + #4ADE80), next_upcoming (subtle blue), future (dark), empty (dark).
+ */
+export function computeClassRowLessonStates(params: {
+  classId: number;
+  nowSec: number;
+  allowHighlights: boolean;
+  entriesByLesson: Map<number, { subject_name?: string | null; start_time?: string; end_time?: string; status?: string }>;
+  periodsByLesson: Map<number, { start_time: string; end_time: string }>;
+}): Record<number, { state: CellHighlightState; startTime: string; endTime: string }> {
+  const { nowSec, allowHighlights, entriesByLesson, periodsByLesson } = params;
+  const result: Record<number, { state: CellHighlightState; startTime: string; endTime: string }> = {};
+
+  // Find the single immediately next upcoming lesson for this class
+  let nextUpcomingLesson: number | null = null;
+  let nextUpcomingStartSec = Infinity;
+
+  if (allowHighlights) {
+    for (let l = 1; l <= 6; l++) {
+      const entry = entriesByLesson.get(l);
+      if (!entry || !entry.subject_name || entry.status === 'cancelled') continue;
+      const period = periodsByLesson.get(l);
+      const stStr = entry.start_time || period?.start_time || '';
+      const etStr = entry.end_time || period?.end_time || '';
+      const st = stStr ? timeToSeconds(stStr) : -1;
+      const et = etStr ? timeToSeconds(etStr) : -1;
+      if (st >= 0 && et > st && st > nowSec && st < nextUpcomingStartSec) {
+        nextUpcomingStartSec = st;
+        nextUpcomingLesson = l;
+      }
+    }
+  }
+
+  for (let l = 1; l <= 6; l++) {
+    const entry = entriesByLesson.get(l);
+    const period = periodsByLesson.get(l);
+    const startTime = entry?.start_time || period?.start_time || '';
+    const endTime = entry?.end_time || period?.end_time || '';
+
+    if (!entry || !entry.subject_name) {
+      result[l] = { state: 'empty', startTime, endTime };
+      continue;
+    }
+    if (entry.status === 'cancelled') {
+      result[l] = { state: 'cancelled', startTime, endTime };
+      continue;
+    }
+
+    const st = startTime ? timeToSeconds(startTime) : -1;
+    const et = endTime ? timeToSeconds(endTime) : -1;
+    const hasValidTime = st >= 0 && et > st;
+
+    if (!allowHighlights || !hasValidTime) {
+      result[l] = {
+        state: entry.status === 'substitution' ? 'substitution' : 'future',
+        startTime,
+        endTime
+      };
+      continue;
+    }
+
+    if (nowSec >= st && nowSec < et) {
+      result[l] = { state: 'active', startTime, endTime };
+    } else if (nowSec >= et) {
+      result[l] = { state: 'completed', startTime, endTime };
+    } else if (l === nextUpcomingLesson) {
+      result[l] = { state: entry.status === 'substitution' ? 'substitution' : 'next_upcoming', startTime, endTime };
+    } else {
+      result[l] = { state: entry.status === 'substitution' ? 'substitution' : 'future', startTime, endTime };
+    }
+  }
+
+  return result;
 }
 
 export interface ShiftStatus {
@@ -314,13 +399,19 @@ export function computeSchoolDayStatus(params: {
       shiftLabel,
       showActiveHighlights: false,
       showCountdown: false,
+      currentLesson: null,
+      currentLessonStart: null,
+      currentLessonEnd: null,
+      nextLesson: null,
+      nextLessonStart: null,
+      countdownLabel: '',
       nextSeconds: null,
       nextLabel: ''
     };
   }
 
   // Collect actual lesson time intervals (lessons 1..6) for the displayed active-shift classes
-  const windows: Array<{ st: number; et: number; lessonNumber: number }> = [];
+  const windows: Array<{ st: number; et: number; lessonNumber: number; stStr: string; etStr: string }> = [];
   const seenKey = new Set<string>();
 
   for (const e of entries) {
@@ -331,7 +422,7 @@ export function computeSchoolDayStatus(params: {
       const st = timeToSeconds(e.start_time);
       const et = timeToSeconds(e.end_time);
       if (st > 0 && et > st) {
-        windows.push({ st, et, lessonNumber: e.lesson_number });
+        windows.push({ st, et, lessonNumber: e.lesson_number, stStr: e.start_time, etStr: e.end_time });
         seenKey.add(`${e.class_id}_${e.lesson_number}`);
       }
     }
@@ -346,7 +437,7 @@ export function computeSchoolDayStatus(params: {
       const st = timeToSeconds(p.start_time);
       const et = timeToSeconds(p.end_time);
       if (st > 0 && et > st) {
-        windows.push({ st, et, lessonNumber: p.lesson_number });
+        windows.push({ st, et, lessonNumber: p.lesson_number, stStr: p.start_time, etStr: p.end_time });
       }
     }
   }
@@ -357,7 +448,9 @@ export function computeSchoolDayStatus(params: {
       if (b.shift !== activeShift || b.lesson_number > 6) continue;
       const st = timeToSeconds(b.start_time);
       const et = timeToSeconds(b.end_time);
-      if (st > 0 && et > st) windows.push({ st, et, lessonNumber: b.lesson_number });
+      if (st > 0 && et > st) {
+        windows.push({ st, et, lessonNumber: b.lesson_number, stStr: b.start_time, etStr: b.end_time });
+      }
     }
   }
 
@@ -368,30 +461,46 @@ export function computeSchoolDayStatus(params: {
       shiftLabel,
       showActiveHighlights: false,
       showCountdown: false,
+      currentLesson: null,
+      currentLessonStart: null,
+      currentLessonEnd: null,
+      nextLesson: null,
+      nextLessonStart: null,
+      countdownLabel: '',
       nextSeconds: null,
       nextLabel: ''
     };
   }
 
   let firstStart = Infinity;
+  let firstStartStr = '08:00';
   let lastEnd = -1;
   let activeEndSoonest = Infinity;
   let activeLessonNum: number | null = null;
+  let activeStartStr: string | null = null;
+  let activeEndStr: string | null = null;
   let nextStartSoonest = Infinity;
   let nextStartLessonNum: number | null = null;
+  let nextStartStr: string | null = null;
 
   for (const w of windows) {
-    if (w.st < firstStart) firstStart = w.st;
+    if (w.st < firstStart) {
+      firstStart = w.st;
+      firstStartStr = w.stStr;
+    }
     if (w.et > lastEnd) lastEnd = w.et;
     if (nowSec >= w.st && nowSec < w.et) {
       if (w.et < activeEndSoonest) {
         activeEndSoonest = w.et;
         activeLessonNum = w.lessonNumber;
+        activeStartStr = w.stStr;
+        activeEndStr = w.etStr;
       }
     } else if (nowSec < w.st) {
       if (w.st < nextStartSoonest) {
         nextStartSoonest = w.st;
         nextStartLessonNum = w.lessonNumber;
+        nextStartStr = w.stStr;
       }
     }
   }
@@ -409,8 +518,14 @@ export function computeSchoolDayStatus(params: {
       shiftLabel,
       showActiveHighlights: false,
       showCountdown: true,
+      currentLesson: null,
+      currentLessonStart: null,
+      currentLessonEnd: null,
+      nextLesson: 1,
+      nextLessonStart: firstStartStr,
+      countdownLabel: 'Кийинки сабакка',
       nextSeconds: Math.max(0, firstStart - nowSec),
-      nextLabel: '1-сабак башталышы'
+      nextLabel: `Кийинки сабакка (${firstStartStr})`
     };
   }
 
@@ -424,6 +539,12 @@ export function computeSchoolDayStatus(params: {
       shiftLabel,
       showActiveHighlights: false,
       showCountdown: false,
+      currentLesson: null,
+      currentLessonStart: null,
+      currentLessonEnd: null,
+      nextLesson: null,
+      nextLessonStart: null,
+      countdownLabel: '',
       nextSeconds: null,
       nextLabel: ''
     };
@@ -433,12 +554,18 @@ export function computeSchoolDayStatus(params: {
   if (activeLessonNum !== null && activeEndSoonest < Infinity) {
     return {
       phase: 'in_lesson',
-      label: shiftLabel,
+      label: 'Сабак жүрүп жатат',
       shiftLabel,
       showActiveHighlights: true,
       showCountdown: true,
+      currentLesson: activeLessonNum,
+      currentLessonStart: activeStartStr,
+      currentLessonEnd: activeEndStr,
+      nextLesson: nextStartLessonNum,
+      nextLessonStart: nextStartStr,
+      countdownLabel: 'Сабактын бүтүшүнө',
       nextSeconds: Math.max(0, activeEndSoonest - nowSec),
-      nextLabel: `${activeLessonNum}-сабак аягы`
+      nextLabel: `Сабактын бүтүшүнө (${activeLessonNum}-сабак: ${activeStartStr}–${activeEndStr})`
     };
   }
 
@@ -449,8 +576,17 @@ export function computeSchoolDayStatus(params: {
     shiftLabel,
     showActiveHighlights: true,
     showCountdown: nextStartSoonest < Infinity,
+    currentLesson: null,
+    currentLessonStart: null,
+    currentLessonEnd: null,
+    nextLesson: nextStartLessonNum,
+    nextLessonStart: nextStartStr,
+    countdownLabel: 'Кийинки сабакка',
     nextSeconds: nextStartSoonest < Infinity ? Math.max(0, nextStartSoonest - nowSec) : null,
-    nextLabel: nextStartLessonNum !== null ? `${nextStartLessonNum}-сабак башталышы` : ''
+    nextLabel:
+      nextStartLessonNum !== null
+        ? `Кийинки сабакка (${nextStartLessonNum}-сабак: ${nextStartStr})`
+        : 'Кийинки сабакка'
   };
 }
 
