@@ -6,3 +6,4 @@ dist-server
 data/*.db*
 data/test-*
 data/.jwt_secret
+eduapprove

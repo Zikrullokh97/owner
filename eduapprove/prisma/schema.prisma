@@ -1,0 +1,586 @@
+// ============================================================================
+// EduApprove — Normalized Multi-Tenant PostgreSQL Schema (Prisma ORM)
+// Supports Kyrgyzstan Schools with strict tenant isolation (schoolId),
+// RBAC, Immutable Versioning, Internal & Official ERI Signature Providers,
+// QR Verification Tokens, and Immutable Audit Logs.
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RoleCode {
+  TEACHER
+  DEPUTY_DIRECTOR
+  DIRECTOR
+  ADMIN
+}
+
+enum DocumentStatus {
+  DRAFT
+  SUBMITTED
+  IN_REVIEW
+  RETURNED
+  RESUBMITTED
+  PENDING_DIRECTOR
+  APPROVED
+  REJECTED
+  ARCHIVED
+}
+
+enum ApprovalDecision {
+  APPROVED
+  RETURNED
+  REJECTED
+}
+
+enum SignatureProviderType {
+  INTERNAL_APPROVAL
+  OFFICIAL_DIGITAL_SIGNATURE
+}
+
+model School {
+  id                  String               @id @default(cuid())
+  code                String               @unique
+  nameKg              String
+  nameRu              String
+  nameUz              String
+  region              String
+  district            String
+  address             String?
+  phone               String?
+  email               String?
+  logoUrl             String?
+  edusphereApiUrl     String?
+  edusphereApiKeyHash String?
+  active              Boolean              @default(true)
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+
+  users               User[]
+  roles               Role[]
+  subjects            Subject[]
+  departments         Department[]
+  academicYears       AcademicYear[]
+  categories          DocumentCategory[]
+  documents           Document[]
+  assignments         DocumentAssignment[]
+  workflows           ApprovalWorkflow[]
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+  settings            SystemSettings?
+}
+
+model User {
+  id                  String               @id @default(cuid())
+  schoolId            String
+  school              School               @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  username            String
+  email               String
+  phone               String?
+  passwordHash        String
+  firstName           String
+  lastName            String
+  middleName          String?
+  positionTitle       String
+  preferredLocale     String               @default("kg") // kg | ru | uz
+  mustChangePassword  Boolean              @default(true)
+  active              Boolean              @default(true)
+  lastLoginAt         DateTime?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+
+  userRoles           UserRole[]
+  teacherProfile      TeacherProfile?
+  deputyAssignments   ReviewerAssignment[] @relation("DeputyReviewer")
+  authoredDocuments   Document[]           @relation("DocumentAuthor")
+  assignedReviews     Document[]           @relation("DocumentReviewer")
+  approvals           Approval[]
+  comments            DocumentComment[]
+  notifications       Notification[]
+  sessions            Session[]
+  auditLogs           AuditLog[]
+
+  @@unique([schoolId, username])
+  @@unique([schoolId, email])
+  @@index([schoolId, active])
+}
+
+model Role {
+  id              String           @id @default(cuid())
+  schoolId        String
+  school          School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  code            RoleCode
+  nameKg          String
+  nameRu          String
+  nameUz          String
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  userRoles       UserRole[]
+  rolePermissions RolePermission[]
+
+  @@unique([schoolId, code])
+}
+
+model Permission {
+  id              String           @id @default(cuid())
+  code            String           @unique
+  description     String
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  rolePermissions RolePermission[]
+}
+
+model UserRole {
+  id        String   @id @default(cuid())
+  schoolId  String
+  userId    String
+  roleId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, roleId])
+  @@index([schoolId, userId])
+}
+
+model RolePermission {
+  id           String     @id @default(cuid())
+  schoolId     String
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now())
+
+  @@unique([roleId, permissionId])
+}
+
+model Department {
+  id          String           @id @default(cuid())
+  schoolId    String
+  school      School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  nameKg      String
+  nameRu      String
+  nameUz      String
+  headUserId  String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  teachers    TeacherProfile[]
+  subjects    Subject[]
+
+  @@index([schoolId])
+}
+
+model Subject {
+  id           String           @id @default(cuid())
+  schoolId     String
+  school       School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  departmentId String?
+  department   Department?      @relation(fields: [departmentId], references: [id])
+  code         String
+  nameKg       String
+  nameRu       String
+  nameUz       String
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  documents    Document[]
+
+  @@unique([schoolId, code])
+}
+
+model TeacherProfile {
+  id               String               @id @default(cuid())
+  schoolId         String
+  userId           String               @unique
+  user             User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  departmentId     String?
+  department       Department?          @relation(fields: [departmentId], references: [id])
+  primarySubject   String
+  homeroomGrade    String?
+  qualification    String?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  reviewerLinks    ReviewerAssignment[]
+
+  @@index([schoolId, departmentId])
+}
+
+model ReviewerAssignment {
+  id               String         @id @default(cuid())
+  schoolId         String
+  teacherProfileId String
+  teacherProfile   TeacherProfile @relation(fields: [teacherProfileId], references: [id], onDelete: Cascade)
+  deputyUserId     String
+  deputyUser       User           @relation("DeputyReviewer", fields: [deputyUserId], references: [id], onDelete: Cascade)
+  subjectFilter    String?
+  gradeFilter      String?
+  active           Boolean        @default(true)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@unique([schoolId, teacherProfileId, deputyUserId])
+}
+
+model AcademicYear {
+  id        String           @id @default(cuid())
+  schoolId  String
+  school    School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  name      String           // e.g. "2026–2027"
+  startDate DateTime
+  endDate   DateTime
+  isCurrent Boolean          @default(false)
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  periods   AcademicPeriod[]
+  documents Document[]
+
+  @@unique([schoolId, name])
+}
+
+model AcademicPeriod {
+  id             String       @id @default(cuid())
+  schoolId       String
+  academicYearId String
+  academicYear   AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
+  code           String       // Q1, Q2, Q3, Q4, ANNUAL
+  nameKg         String
+  nameRu         String
+  nameUz         String
+  startDate      DateTime
+  endDate        DateTime
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  documents      Document[]
+
+  @@unique([academicYearId, code])
+}
+
+model DocumentCategory {
+  id                       String               @id @default(cuid())
+  schoolId                 String
+  school                   School               @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  code                     String
+  sortOrder                Int                  @default(0)
+  nameKg                   String
+  nameRu                   String
+  nameUz                   String
+  descriptionKg            String?
+  descriptionRu            String?
+  descriptionUz            String?
+  requiresDirectorApproval Boolean              @default(false)
+  allowedExtensions        String[]             @default(["pdf", "docx", "xlsx", "png", "jpg"])
+  retentionYears           Int                  @default(5)
+  active                   Boolean              @default(true)
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+
+  documents                Document[]
+  assignments              DocumentAssignment[]
+  workflows                ApprovalWorkflow[]
+
+  @@unique([schoolId, code])
+}
+
+model Document {
+  id                       String                  @id @default(cuid())
+  schoolId                 String
+  school                   School                  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  docNumber                String                  // e.g. EDA-2026-000001
+  title                    String
+  description              String?
+  categoryId               String
+  category                 DocumentCategory        @relation(fields: [categoryId], references: [id])
+  subjectId                String?
+  subject                  Subject?                @relation(fields: [subjectId], references: [id])
+  grade                    String                  // e.g. "9-А", "11-Б"
+  academicYearId           String
+  academicYear             AcademicYear            @relation(fields: [academicYearId], references: [id])
+  academicPeriodId         String?
+  academicPeriod           AcademicPeriod?         @relation(fields: [academicPeriodId], references: [id])
+  authorId                 String
+  author                   User                    @relation("DocumentAuthor", fields: [authorId], references: [id])
+  assignedReviewerId       String
+  assignedReviewer         User                    @relation("DocumentReviewer", fields: [assignedReviewerId], references: [id])
+  status                   DocumentStatus          @default(DRAFT)
+  currentVersionNumber     Int                     @default(1)
+  requiresDirectorApproval Boolean                 @default(false)
+  dueDate                  DateTime?
+  submittedAt              DateTime?
+  approvedAt               DateTime?
+  archivedAt               DateTime?
+  createdAt                DateTime                @default(now())
+  updatedAt                DateTime                @updatedAt
+
+  versions                 DocumentVersion[]
+  approvals                Approval[]
+  comments                 DocumentComment[]
+  statusHistory            DocumentStatusHistory[]
+  verificationTokens       VerificationToken[]
+
+  @@unique([schoolId, docNumber])
+  @@index([schoolId, status, assignedReviewerId])
+  @@index([schoolId, authorId, status])
+}
+
+// IMMUTABLE HISTORICAL RECORD: Never modified once created
+model DocumentVersion {
+  id                String         @id @default(cuid())
+  schoolId          String
+  documentId        String
+  document          Document       @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  versionNumber     Int
+  changelogNote     String?
+  createdById       String
+  originalFileId    String
+  previewPdfFileId  String?
+  stampedPdfFileId  String?
+  sha256Hash        String
+  createdAt         DateTime       @default(now())
+
+  files             DocumentFile[]
+  approvals         Approval[]
+
+  @@unique([documentId, versionNumber])
+  @@index([schoolId, documentId])
+}
+
+model DocumentFile {
+  id                String          @id @default(cuid())
+  schoolId          String
+  versionId         String
+  version           DocumentVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  fileRole          String          // ORIGINAL | PREVIEW_PDF | STAMPED_FINAL_PDF
+  originalName      String
+  storageBucket     String
+  storageKey        String
+  mimeType          String
+  extension         String
+  sizeBytes         Int
+  sha256Hash        String
+  malwareScanStatus String          @default("CLEAN")
+  createdAt         DateTime        @default(now())
+
+  @@index([schoolId, versionId])
+}
+
+model DocumentAssignment {
+  id           String                @id @default(cuid())
+  schoolId     String
+  school       School                @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  title        String
+  description  String?
+  categoryId   String
+  category     DocumentCategory      @relation(fields: [categoryId], references: [id])
+  createdById  String
+  startDate    DateTime
+  dueDate      DateTime
+  isMandatory  Boolean               @default(true)
+  templateUrl  String?
+  targetScope  String                // ALL_TEACHERS | DEPARTMENT | SUBJECT | SELECTED_USERS
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+
+  recipients   AssignmentRecipient[]
+
+  @@index([schoolId, dueDate])
+}
+
+model AssignmentRecipient {
+  id           String             @id @default(cuid())
+  schoolId     String
+  assignmentId String
+  assignment   DocumentAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  teacherId    String
+  documentId   String?
+  status       String             @default("PENDING") // PENDING | SUBMITTED | LATE | APPROVED | RETURNED
+  reminderSent Boolean            @default(false)
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+
+  @@unique([assignmentId, teacherId])
+}
+
+model ApprovalWorkflow {
+  id         String           @id @default(cuid())
+  schoolId   String
+  school     School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  categoryId String
+  category   DocumentCategory @relation(fields: [categoryId], references: [id])
+  name       String
+  active     Boolean          @default(true)
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+
+  steps      ApprovalStep[]
+}
+
+model ApprovalStep {
+  id           String           @id @default(cuid())
+  schoolId     String
+  workflowId   String
+  workflow     ApprovalWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  stepOrder    Int
+  requiredRole RoleCode
+  stepNameKg   String
+  stepNameRu   String
+  stepNameUz   String
+  createdAt    DateTime         @default(now())
+
+  @@unique([workflowId, stepOrder])
+}
+
+// IMMUTABLE CRYPTOGRAPHIC APPROVAL RECORD
+model Approval {
+  id                  String                @id @default(cuid())
+  schoolId            String
+  documentId          String
+  document            Document              @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  versionId           String
+  version             DocumentVersion       @relation(fields: [versionId], references: [id])
+  versionNumber       Int
+  approverId          String
+  approver            User                  @relation(fields: [approverId], references: [id])
+  approverRole        RoleCode
+  approverFullName    String
+  approverPosition    String
+  decision            ApprovalDecision
+  comment             String?
+  fileSha256Hash      String
+  signatureProvider   SignatureProviderType @default(INTERNAL_APPROVAL)
+  approvalIdentifier  String                @unique // e.g. APR-2026-8F91C3
+  idempotencyKey      String                @unique
+  createdAt           DateTime              @default(now())
+
+  @@index([schoolId, documentId, versionNumber])
+}
+
+model DocumentComment {
+  id            String   @id @default(cuid())
+  schoolId      String
+  documentId    String
+  document      Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  versionNumber Int
+  authorId      String
+  author        User     @relation(fields: [authorId], references: [id])
+  message       String
+  commentType   String   @default("REVIEW_NOTE") // REVIEW_NOTE | RETURN_REASON | REJECT_REASON | TEACHER_REPLY
+  createdAt     DateTime @default(now())
+
+  @@index([schoolId, documentId])
+}
+
+model DocumentStatusHistory {
+  id            String          @id @default(cuid())
+  schoolId      String
+  documentId    String
+  document      Document        @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  fromStatus    DocumentStatus?
+  toStatus      DocumentStatus
+  versionNumber Int
+  actorId       String
+  note          String?
+  createdAt     DateTime        @default(now())
+
+  @@index([schoolId, documentId])
+}
+
+model VerificationToken {
+  id                String   @id @default(cuid())
+  schoolId          String
+  documentId        String
+  document          Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  versionNumber     Int
+  token             String   @unique // Cryptographically random unguessable token
+  fileSha256Hash    String
+  isLatestVersion   Boolean  @default(true)
+  revoked           Boolean  @default(false)
+  revokedReason     String?
+  stampedPdfReady   Boolean  @default(false)
+  issuedAt          DateTime @default(now())
+
+  @@index([token])
+}
+
+model Notification {
+  id         String   @id @default(cuid())
+  schoolId   String
+  school     School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type       String   // DOC_SUBMITTED | DOC_IN_REVIEW | DOC_APPROVED | DOC_RETURNED | COMMENT_ADDED | DUE_SOON | OVERDUE | NEW_ASSIGNMENT | DIRECTOR_APPROVAL_NEEDED
+  titleKg    String
+  titleRu    String
+  titleUz    String
+  bodyKg     String
+  bodyRu     String
+  bodyUz     String
+  documentId String?
+  isRead     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  @@index([schoolId, userId, isRead])
+}
+
+// IMMUTABLE AUDIT LOG: Never editable or deletable by regular users
+model AuditLog {
+  id           String   @id @default(cuid())
+  schoolId     String
+  school       School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  actorId      String?
+  actor        User?    @relation(fields: [actorId], references: [id])
+  actorName    String
+  actorRole    String
+  action       String   // LOGIN | LOGOUT | LOGIN_FAILED | DOC_CREATE | FILE_UPLOAD | DOC_SUBMIT | DOC_APPROVE | DOC_RETURN | DOC_REJECT | DOC_DOWNLOAD | ROLE_CHANGE | SETTINGS_UPDATE | DOC_ARCHIVE
+  resourceType String   // DOCUMENT | FILE | USER | SETTINGS | AUTH
+  resourceId   String
+  ipAddress    String
+  userAgent    String?
+  metadataJson String   // Sanitized JSON (never contains passwords, tokens, or file content)
+  createdAt    DateTime @default(now())
+
+  @@index([schoolId, action, createdAt])
+}
+
+model SystemSettings {
+  id                        String   @id @default(cuid())
+  schoolId                  String   @unique
+  school                    School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  maxUploadSizeMb           Int      @default(50)
+  allowedExtensions         String[] @default(["pdf", "docx", "xlsx", "png", "jpg"])
+  openRegistrationEnabled   Boolean  @default(false)
+  requireTempPasswordChange Boolean  @default(true)
+  archiveRetentionYears     Int      @default(5)
+  reminderDaysBeforeDue     Int      @default(2)
+  telegramNotifications     Boolean  @default(false)
+  emailNotifications        Boolean  @default(false)
+  eriAdapterMode            String   @default("INTERNAL_ONLY")
+  updatedAt                 DateTime @updatedAt
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  schoolId     String
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash    String   @unique
+  ipAddress    String?
+  userAgent    String?
+  expiresAt    DateTime
+  revoked      Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  @@index([schoolId, userId])
+}

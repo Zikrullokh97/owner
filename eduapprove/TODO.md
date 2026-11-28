@@ -1,0 +1,28 @@
+# EduApprove — Implementation Roadmap (`TODO.md`)
+
+- [x] **PHASE 1 — Project Architecture & UI/UX Design**
+  - [x] Standalone Next.js App Router + TypeScript Strict + Tailwind CSS setup in `eduapprove/`
+  - [x] Normalized 27-model PostgreSQL Prisma schema (`prisma/schema.prisma`)
+  - [x] Trilingual (`KG` default, `RU`, `UZ`) i18n dictionary & theme system
+  - [x] All 30 pages designed with interactive state transitions & 30-page quick navigator
+- [ ] **PHASE 2 — Database & Authentication** (Awaiting Phase 1 UI/UX approval)
+  - [ ] PostgreSQL migrations & seed script (`prisma/seed.ts`)
+  - [ ] Auth.js HttpOnly cookie authentication, password hashing, first-login password change, session revocation
+  - [ ] Server-side RBAC & `schoolId` tenant isolation middleware
+- [ ] **PHASE 3 — Teacher Portal Backend Integration**
+  - [ ] `POST /api/files/upload-request` & `POST /api/files/complete` (MinIO/S3 presigned upload + SHA-256)
+  - [ ] `POST /api/documents` & transactional `EDA-YYYY-NNNNNN` sequence generator
+- [ ] **PHASE 4 — Deputy Director Portal Backend Integration**
+  - [ ] Review queue API, version comparison endpoint, assignment creation & recipient tracking
+- [ ] **PHASE 5 — Director & Admin Portal Backend Integration**
+  - [ ] User management CRUD, Excel preview/import validation API, category & workflow management
+- [ ] **PHASE 6 — Document Workflow & Version Control**
+  - [ ] Transactional state machine (`DRAFT` → `SUBMITTED` → `IN_REVIEW` → `RETURNED` / `RESUBMITTED` → `PENDING_DIRECTOR` → `APPROVED` / `REJECTED` → `ARCHIVED`) with idempotency keys
+- [ ] **PHASE 7 — PDF, QR & Verification**
+  - [ ] Appended PDF approval certificate page + QR code generator + public `GET /api/verify/:token`
+- [ ] **PHASE 8 — Notifications & Analytics**
+  - [ ] Real PostgreSQL aggregation queries for Director Analytics & PDF/XLSX exports
+- [ ] **PHASE 9 — Security & End-to-End Testing**
+  - [ ] Vitest unit/integration tests + Playwright 15 mandatory E2E scenarios
+- [ ] **PHASE 10 — Production Deployment Preparation**
+  - [ ] Cloud (Vercel + Postgres + S3) & Local School Server (`docker-compose.yml` with Next.js, Postgres, MinIO, PDF worker, Nginx, automated backup)
