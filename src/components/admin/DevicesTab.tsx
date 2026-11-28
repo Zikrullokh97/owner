@@ -19,8 +19,34 @@ interface MonitorItem {
   font_size: 'sm' | 'md' | 'lg';
   show_teacher: number;
   show_time: number;
+  grade_groups_json?: string;
   enabled: number;
   online: number;
+}
+
+function formatGradeGroupsInput(jsonStr?: string): string {
+  try {
+    const parsed = JSON.parse(jsonStr || '[[11,10],[9,8],[7],[5]]');
+    if (Array.isArray(parsed)) {
+      return parsed.map((g: number[]) => (Array.isArray(g) ? g.join('-') : '')).filter(Boolean).join(', ');
+    }
+  } catch {
+    // ignore
+  }
+  return '11-10, 9-8, 7, 5';
+}
+
+function parseGradeGroupsInput(text: string): string {
+  const groups = text
+    .split(',')
+    .map(part =>
+      part
+        .split(/[-–\s]+/)
+        .map(n => Number(n.trim()))
+        .filter(n => Number.isInteger(n) && n >= 1 && n <= 12)
+    )
+    .filter(g => g.length > 0);
+  return JSON.stringify(groups.length > 0 ? groups : [[11, 10], [9, 8], [7], [5]]);
 }
 
 interface AudioDeviceItem {
@@ -312,6 +338,25 @@ export const DevicesTab: React.FC<{ lang: Lang; dark: boolean }> = ({ lang, dark
                     />
                     Убакытты көрсөтүү
                   </label>
+                </div>
+
+                {/* Grade-based pagination groups config */}
+                <div>
+                  <label className="text-xs opacity-70 block mb-1">
+                    Беттер боюнча класс топтору (мис: 11-10, 9-8, 7, 5)
+                  </label>
+                  <input
+                    defaultValue={formatGradeGroupsInput(m.grade_groups_json)}
+                    onBlur={e =>
+                      setMonitors(prev =>
+                        prev.map(x =>
+                          x.id === m.id ? { ...x, grade_groups_json: parseGradeGroupsInput(e.target.value) } : x
+                        )
+                      )
+                    }
+                    placeholder="11-10, 9-8, 7, 5"
+                    className={`${inputCls} font-mono text-xs`}
+                  />
                 </div>
 
                 <div>

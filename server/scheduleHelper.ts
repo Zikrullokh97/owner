@@ -76,6 +76,138 @@ export function getAutoDisplayShift(nowSec: number, switchTimeStr = '13:00'): 1 
   return nowSec < switchSec ? 1 : 2;
 }
 
+const CYRILLIC_ALPHABET = 'АБВГДЕЁЖЗИЙКЛМНОӨПРСТУҮФХЦЧШЩЪЫЬЭЮЯABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+function extractClassLetterRank(name: string): number {
+  const m = String(name || '').match(/^\d+\s*([А-ЯЁӨҮҢA-Z])/i);
+  if (!m) return 999;
+  const ch = m[1].toUpperCase();
+  const idx = CYRILLIC_ALPHABET.indexOf(ch);
+  return idx >= 0 ? idx : 900;
+}
+
+/**
+ * Sorts classes strictly by descending grade (e.g. 11 then 10; 9 then 8)
+ * and then by ascending Kyrgyz/Cyrillic class letter (А, Б, В, Г, Д, Е, Ё, Ж, З).
+ */
+export function compareClassesByGradeDescLetterAsc<T extends { grade: number; name: string; is_individual?: number }>(
+  a: T,
+  b: T
+): number {
+  if (b.grade !== a.grade) return b.grade - a.grade;
+  const indA = a.is_individual ? 1 : 0;
+  const indB = b.is_individual ? 1 : 0;
+  if (indA !== indB) return indA - indB;
+  const rankA = extractClassLetterRank(a.name);
+  const rankB = extractClassLetterRank(b.name);
+  if (rankA !== rankB) return rankA - rankB;
+  return a.name.localeCompare(b.name, 'ru');
+}
+
+export function parseGradeGroupsConfig(rawJson: unknown): number[][] {
+  const defaultGroups: number[][] = [[11, 10], [9, 8], [7], [5]];
+  try {
+    const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const clean = parsed
+        .map(g => (Array.isArray(g) ? g.map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 12) : []))
+        .filter(g => g.length > 0);
+      if (clean.length > 0) return clean;
+    }
+  } catch {
+    // fallback
+  }
+  return defaultGroups;
+}
+
+export function formatGradeGroupLabel(grades: number[]): string {
+  const sorted = [...grades].sort((a, b) => b - a);
+  if (sorted.length === 0) return '';
+  if (sorted.length === 1) return `${sorted[0]}-класстар`;
+  return `${sorted[0]}–${sorted[sorted.length - 1]}-класстар`;
+}
+
+export interface GradeGroupPage<T> {
+  pageIndex: number;
+  groupKey: string;
+  groupLabel: string;
+  grades: number[];
+  subPage: number;
+  totalSubPages: number;
+  classes: T[];
+}
+
+/**
+ * Builds strict grade-based pages in the configured order (e.g. [11,10], [9,8], [7], [5]),
+ * never mixing different grade groups on the same page, skipping empty groups for the active shift,
+ * and splitting oversized groups into subpages without clipping.
+ */
+export function buildGradeGroupPages<T extends { id: number; name: string; grade: number; shift: number; is_individual?: number }>(
+  classes: T[],
+  configuredGroups: number[][],
+  maxRowsPerPage = 10
+): GradeGroupPage<T>[] {
+  const safeMax = Math.max(3, maxRowsPerPage);
+  const coveredGrades = new Set<number>();
+  const orderedGroups: number[][] = [];
+
+  for (const grp of configuredGroups) {
+    const unique = [...new Set(grp)].sort((a, b) => b - a);
+    if (unique.length > 0) {
+      orderedGroups.push(unique);
+      unique.forEach(g => coveredGrades.add(g));
+    }
+  }
+
+  // If any class belongs to a grade not explicitly in configuredGroups (e.g. Grade 6 uploaded later, or primary grades),
+  // insert each uncovered grade as its own group in proper descending grade position so it is never lost or mixed.
+  const uncoveredGrades = [...new Set(classes.map(c => c.grade))]
+    .filter(g => !coveredGrades.has(g))
+    .sort((a, b) => b - a);
+
+  for (const ug of uncoveredGrades) {
+    let inserted = false;
+    for (let i = 0; i < orderedGroups.length; i++) {
+      const minInGroup = Math.min(...orderedGroups[i]);
+      if (ug > minInGroup) {
+        orderedGroups.splice(i, 0, [ug]);
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted) orderedGroups.push([ug]);
+  }
+
+  const pages: GradeGroupPage<T>[] = [];
+
+  for (const grades of orderedGroups) {
+    const groupClasses = classes
+      .filter(c => grades.includes(c.grade))
+      .sort(compareClassesByGradeDescLetterAsc);
+
+    if (groupClasses.length === 0) continue; // Skip empty groups for selected shift
+
+    const baseLabel = formatGradeGroupLabel(grades);
+    const totalSubPages = Math.max(1, Math.ceil(groupClasses.length / safeMax));
+
+    for (let s = 0; s < totalSubPages; s++) {
+      const slice = groupClasses.slice(s * safeMax, (s + 1) * safeMax);
+      const label = totalSubPages > 1 ? `${baseLabel} (${s + 1}/${totalSubPages})` : baseLabel;
+      pages.push({
+        pageIndex: pages.length,
+        groupKey: `${grades.join('-')}_p${s + 1}`,
+        groupLabel: label,
+        grades,
+        subPage: s + 1,
+        totalSubPages,
+        classes: slice
+      });
+    }
+  }
+
+  return pages;
+}
+
 export function isHolidayForShift(
   db: CompatDatabase,
   dateStr: string,
@@ -444,15 +576,15 @@ export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: nu
   const gradeMin = Number(monitor.grade_min || 1);
   const gradeMax = Number(monitor.grade_max || 11);
 
-  // Query approved classes ONLY — NEVER expose individual student_name on public Smart TV!
+  // Query approved regular school classes for public Smart TV display (never expose individual student names/schedules on public TVs!)
   let monitorClasses = db
     .prepare(
       `SELECT id,
               CASE WHEN is_individual = 1 AND display_name != '' THEN display_name ELSE name END AS name,
               grade, shift, curriculum_type, is_individual, display_order
        FROM classes
-       WHERE approved = 1
-       ORDER BY grade ASC, display_order ASC, name ASC`
+       WHERE approved = 1 AND is_individual = 0
+       ORDER BY grade DESC, display_order ASC, name ASC`
     )
     .all() as Array<{
     id: number;
@@ -470,8 +602,17 @@ export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: nu
     monitorClasses = monitorClasses.filter(c => classIds.includes(c.id));
   }
 
+  // Sort strictly by descending grade, then ascending class letter
+  monitorClasses.sort(compareClassesByGradeDescLetterAsc);
+
   // Strictly filter by active shift (NEVER mix Shift 1 and Shift 2 unless shiftMode === 'all')
-  const classes = shiftMode === 'all' ? monitorClasses : monitorClasses.filter(c => c.shift === activeShift);
+  const classes = (shiftMode === 'all' ? monitorClasses : monitorClasses.filter(c => c.shift === activeShift)).sort(
+    compareClassesByGradeDescLetterAsc
+  );
+
+  const gradeGroups = parseGradeGroupsConfig(monitor.grade_groups_json);
+  const maxRowsPerPage = Number(monitor.classes_per_page || 10);
+  const gradePages = buildGradeGroupPages(classes, gradeGroups, maxRowsPerPage);
 
   const dayOfWeek =
     now.dayOfWeek >= 1 && now.dayOfWeek <= 5
@@ -600,6 +741,8 @@ export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: nu
       schoolDayStatus
     },
     dayOfWeek,
+    gradeGroups,
+    gradePages,
     classes,
     allMonitorClasses: monitorClasses,
     entries,

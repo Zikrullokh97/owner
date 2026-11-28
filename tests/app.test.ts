@@ -210,7 +210,7 @@ test('EduSphere End-to-End Integration Suite', async t => {
     };
     assert.ok(d1.classes.length > 0);
     assert.ok(d2.classes.every(c => c.grade >= 1 && c.grade <= 5));
-    assert.ok(d3.classes.every(c => c.grade >= 6 && c.grade <= 11));
+    assert.ok(d3.classes.every(c => c.grade >= 5 && c.grade <= 11));
     assert.ok(!d1.classes.some(c => c.name.includes('Назарова Розияхон')));
 
     // Verify Reports endpoint (missing Grade 6, 10 PDFs)
@@ -319,6 +319,16 @@ test('EduSphere End-to-End Integration Suite', async t => {
       };
       classes: Array<{ id: number; name: string; grade: number; shift: number }>;
       allMonitorClasses: Array<{ id: number; name: string; grade: number; shift: number }>;
+      gradeGroups: number[][];
+      gradePages: Array<{
+        pageIndex: number;
+        groupKey: string;
+        groupLabel: string;
+        grades: number[];
+        subPage: number;
+        totalSubPages: number;
+        classes: Array<{ id: number; name: string; grade: number; shift: number }>;
+      }>;
       entries: Array<{ lesson_number: number; subject_name: string | null }>;
     }
 
@@ -336,7 +346,7 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.equal(before.shiftStatus.schoolDayStatus.label, 'Сабактар баштала элек');
     assert.equal(before.shiftStatus.schoolDayStatus.showActiveHighlights, false);
     assert.ok(before.classes.length > 0);
-    assert.ok(before.classes.every(c => c.shift === 1 && c.grade >= 6 && c.grade <= 11));
+    assert.ok(before.classes.every(c => c.shift === 1 && c.grade >= 5 && c.grade <= 11));
     // Standard display shows max 6 lessons while 7th lesson records remain preserved in DB
     assert.ok(before.entries.every(e => e.lesson_number >= 1 && e.lesson_number <= 6));
     const lesson7Count = (
@@ -361,10 +371,24 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.equal(d3Before.shiftStatus.activeShift, 1);
     assert.ok(d1Before.classes.every(c => c.shift === 1));
     assert.ok(d2Before.classes.every(c => c.shift === 1 && c.grade >= 1 && c.grade <= 5));
-    assert.ok(d3Before.classes.every(c => c.shift === 1 && c.grade >= 6 && c.grade <= 11));
+    assert.ok(d3Before.classes.every(c => c.shift === 1 && c.grade >= 5 && c.grade <= 11));
     assert.equal(d3Before.shiftStatus.schoolDayStatus.phase, 'in_lesson');
     assert.equal(d3Before.shiftStatus.schoolDayStatus.label, '1-смена');
     assert.equal(d3Before.shiftStatus.schoolDayStatus.showActiveHighlights, true);
+
+    // Verify Shift 1 strict grade-based pages on Display 3:
+    // Page 1 = Grades 11 & 10 (sorted 11А, 11Б, 10А, 10Б); Page 2 = Grades 9 & 8 (sorted 9А..9Г, 8А..8Г)
+    assert.equal(d3Before.gradePages.length, 2);
+    assert.deepEqual(d3Before.gradePages[0].grades, [11, 10]);
+    assert.deepEqual(
+      d3Before.gradePages[0].classes.map(c => c.name),
+      ['11А', '11Б', '10А', '10Б']
+    );
+    assert.deepEqual(d3Before.gradePages[1].grades, [9, 8]);
+    assert.deepEqual(
+      d3Before.gradePages[1].classes.map(c => c.name),
+      ['9А', '9Б', '9В', '9Г', '8А', '8Б', '8В', '8Г']
+    );
 
     // D. Exact 13:00:00 -> Shift 2 across all 3 displays (no mixing, zero refresh payload includes both shifts!)
     const [d1After, d2After, d3After] = await Promise.all([
@@ -377,15 +401,50 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.equal(d3After.shiftStatus.activeShift, 2);
     assert.ok(d1After.classes.every(c => c.shift === 2));
     assert.ok(d2After.classes.every(c => c.shift === 2 && c.grade >= 1 && c.grade <= 5));
-    assert.ok(d3After.classes.every(c => c.shift === 2 && c.grade >= 6 && c.grade <= 11));
+    assert.ok(d3After.classes.every(c => c.shift === 2 && c.grade >= 5 && c.grade <= 11));
     assert.equal(d3After.shiftStatus.schoolDayStatus.phase, 'in_lesson');
     assert.equal(d3After.shiftStatus.schoolDayStatus.label, '2-смена');
     assert.ok(d3After.allMonitorClasses.some(c => c.shift === 1) && d3After.allMonitorClasses.some(c => c.shift === 2));
 
-    // E. Pagination config: 10-second rotation when classes exceed per-page; single page when all fit
+    // Verify Shift 2 strict grade-based pages on Display 3:
+    // Empty Shift-2 groups [11,10] and [9,8] are skipped; Page 1 = Grade 7 (7А..7Е, 7Ё, 7Ж, 7З), Page 2 = Grade 5 (5А..5Е)
+    assert.equal(d3After.gradePages.length, 2);
+    assert.deepEqual(d3After.gradePages[0].grades, [7]);
+    assert.deepEqual(
+      d3After.gradePages[0].classes.map(c => c.name),
+      ['7А(12)', '7Б(12)', '7В(12)', '7Г(12)', '7Д(12)', '7Е(12)', '7Ё(12)', '7Ж(12)', '7З(12)']
+    );
+    assert.deepEqual(d3After.gradePages[1].grades, [5]);
+    assert.deepEqual(
+      d3After.gradePages[1].classes.map(c => c.name),
+      ['5А', '5Б', '5В', '5Г', '5Д', '5Е']
+    );
+
+    // Verify full 4-page order [11,10] -> [9,8] -> [7] -> [5] and subpage splitting without mixing grade groups
+    const { buildGradeGroupPages } = await import('../server/scheduleHelper.js');
+    const all4Pages = buildGradeGroupPages(d3After.allMonitorClasses, [[11, 10], [9, 8], [7], [5]], 12);
+    assert.equal(all4Pages.length, 4);
+    assert.deepEqual(all4Pages.map(p => p.grades), [[11, 10], [9, 8], [7], [5]]);
+
+    const splitSubpages = buildGradeGroupPages(d3After.allMonitorClasses, [[11, 10], [9, 8], [7], [5]], 5);
+    // [11,10]=4 (1p), [9,8]=8 (2p), [7]=9 (2p), [5]=6 (2p) -> 7 subpages, never mixing grade groups!
+    assert.equal(splitSubpages.length, 7);
+    for (const sp of splitSubpages) {
+      assert.ok(sp.classes.length <= 5);
+      assert.ok(sp.classes.every(c => sp.grades.includes(c.grade)), 'Never mix different grade groups on a page');
+    }
+
+    // Verify long subject names are preserved in full without truncation
+    const longSubj = d2Before.entries.find(e => (e.subject_name || '').length >= 18);
+    assert.ok(longSubj, 'Long multi-word subject names must exist in display payload');
+    assert.ok(
+      d2Before.entries.every(e => !(e.subject_name || '').includes('…')),
+      'Subject names must never be truncated with ellipsis'
+    );
+
+    // E. Pagination config: 10-second rotation
     assert.equal(d1Before.monitor.page_interval_sec, 10);
-    assert.ok(d1Before.classes.length > d1Before.monitor.classes_per_page, 'Display 1 Shift 1 needs pagination');
-    assert.ok(d3After.classes.length <= d3After.monitor.classes_per_page, 'Display 3 Shift 2 fits on single page');
+    assert.ok(d1Before.gradePages.length > 1, 'Display 1 Shift 1 rotates across multiple grade groups');
 
     // F. Bell engine independence: display switch at 13:00:00 MUST NOT trigger a bell
     const bellsAtSwitch = srv.bellEngine.evaluateTick(new Date('2026-11-25T13:00:00+06:00'));

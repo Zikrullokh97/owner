@@ -542,6 +542,16 @@ const MIGRATIONS: Array<{ version: number; name: string; sql: string }> = [
       CREATE INDEX IF NOT EXISTS idx_attendance_teacher_date ON teacher_attendance(teacher_id, attendance_date DESC);
       CREATE INDEX IF NOT EXISTS idx_audit_event_created ON attendance_audit_logs(event_type, created_at DESC);
     `
+  },
+  {
+    version: 6,
+    name: 'grade_based_pagination_groups',
+    sql: `
+      ALTER TABLE monitors ADD COLUMN grade_groups_json TEXT NOT NULL DEFAULT '[[11,10],[9,8],[7],[5]]';
+      UPDATE monitors SET grade_groups_json = '[[11,10],[9,8],[7],[5],[4,3],[2,1]]' WHERE monitor_number = 1;
+      UPDATE monitors SET grade_groups_json = '[[5],[4,3],[2,1]]' WHERE monitor_number = 2;
+      UPDATE monitors SET grade_min = 5, grade_max = 11, grade_groups_json = '[[11,10],[9,8],[7],[5]]' WHERE monitor_number = 3;
+    `
   }
 ];
 

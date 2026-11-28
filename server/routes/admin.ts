@@ -794,19 +794,20 @@ export function createAdminRouter(
       grade_max = 11,
       font_size = 'md',
       show_teacher = 1,
-      show_time = 1
+      show_time = 1,
+      grade_groups_json = '[[11,10],[9,8],[7],[5]]'
     } = req.body || {};
     db.prepare(
       `UPDATE monitors
        SET name = ?, location = ?, resolution = ?, classes_per_page = ?, page_interval_sec = ?, shift_mode = ?, class_ids_json = ?, enabled = ?,
-           display_mode = ?, grade_min = ?, grade_max = ?, font_size = ?, show_teacher = ?, show_time = ?
+           display_mode = ?, grade_min = ?, grade_max = ?, font_size = ?, show_teacher = ?, show_time = ?, grade_groups_json = ?
        WHERE id = ?`
     ).run(
       String(name),
       String(location || ''),
       String(resolution || '1920x1080'),
       Number(classes_per_page || 12),
-      Number(page_interval_sec || 18),
+      Number(page_interval_sec || 10),
       String(shift_mode || 'auto'),
       typeof class_ids_json === 'string' ? class_ids_json : JSON.stringify(class_ids_json || []),
       enabled ? 1 : 0,
@@ -816,6 +817,7 @@ export function createAdminRouter(
       String(font_size),
       show_teacher ? 1 : 0,
       show_time ? 1 : 0,
+      typeof grade_groups_json === 'string' ? grade_groups_json : JSON.stringify(grade_groups_json || [[11, 10], [9, 8], [7], [5]]),
       Number(req.params.id)
     );
     broadcastDisplayUpdate();

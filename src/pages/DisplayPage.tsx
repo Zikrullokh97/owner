@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import { Maximize2, Minimize2, Wifi, WifiOff, Clock, Megaphone } from 'lucide-react';
+import { Maximize2, Minimize2, Wifi, WifiOff, Clock, Megaphone, ChevronLeft, ChevronRight, Layers } from 'lucide-react';
 import { formatCountdown, getBishkekClientClock } from '../api';
 import { getDayName, t, type Lang } from '../i18n';
 import { QrAttendancePanel } from '../components/display/QrAttendancePanel';
@@ -31,10 +31,22 @@ interface SchoolDayStatus {
   nextLabel: string;
 }
 
+interface GradeGroupPage {
+  pageIndex: number;
+  groupKey: string;
+  groupLabel: string;
+  grades: number[];
+  subPage: number;
+  totalSubPages: number;
+  classes: DisplayClass[];
+}
+
 interface DisplayPayload {
   schoolName: string;
   defaultLanguage: Lang;
   shiftSwitchTime?: string;
+  gradeGroups?: number[][];
+  gradePages?: GradeGroupPage[];
   monitor: {
     monitor_number: number;
     name: string;
@@ -49,6 +61,7 @@ interface DisplayPayload {
     font_size: 'sm' | 'md' | 'lg';
     show_teacher: number;
     show_time: number;
+    grade_groups_json?: string;
     enabled: number;
   };
   shiftStatus: {
@@ -101,6 +114,108 @@ interface DisplayPayload {
 }
 
 const SIX_LESSONS = [1, 2, 3, 4, 5, 6] as const;
+const CYRILLIC_ALPHABET = 'АБВГДЕЁЖЗИЙКЛМНОӨПРСТУҮФХЦЧШЩЪЫЬЭЮЯABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+function extractClassLetterRank(name: string): number {
+  const m = String(name || '').match(/^\d+\s*([А-ЯЁӨҮҢA-Z])/i);
+  if (!m) return 999;
+  const ch = m[1].toUpperCase();
+  const idx = CYRILLIC_ALPHABET.indexOf(ch);
+  return idx >= 0 ? idx : 900;
+}
+
+function compareClassesByGradeDescLetterAsc(a: DisplayClass, b: DisplayClass): number {
+  if (b.grade !== a.grade) return b.grade - a.grade;
+  const indA = a.is_individual ? 1 : 0;
+  const indB = b.is_individual ? 1 : 0;
+  if (indA !== indB) return indA - indB;
+  const rankA = extractClassLetterRank(a.name);
+  const rankB = extractClassLetterRank(b.name);
+  if (rankA !== rankB) return rankA - rankB;
+  return a.name.localeCompare(b.name, 'ru');
+}
+
+function parseGradeGroups(raw: unknown): number[][] {
+  const fallback: number[][] = [[11, 10], [9, 8], [7], [5]];
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const clean = parsed
+        .map(g => (Array.isArray(g) ? g.map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= 12) : []))
+        .filter(g => g.length > 0);
+      if (clean.length > 0) return clean;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function formatGradeGroupLabel(grades: number[]): string {
+  const sorted = [...grades].sort((a, b) => b - a);
+  if (sorted.length === 0) return '';
+  if (sorted.length === 1) return `${sorted[0]}-класстар`;
+  return `${sorted[0]}–${sorted[sorted.length - 1]}-класстар`;
+}
+
+function buildClientGradePages(
+  classes: DisplayClass[],
+  configuredGroups: number[][],
+  maxRowsPerPage: number
+): GradeGroupPage[] {
+  const safeMax = Math.max(3, maxRowsPerPage);
+  const covered = new Set<number>();
+  const orderedGroups: number[][] = [];
+
+  for (const grp of configuredGroups) {
+    const unique = [...new Set(grp)].sort((a, b) => b - a);
+    if (unique.length > 0) {
+      orderedGroups.push(unique);
+      unique.forEach(g => covered.add(g));
+    }
+  }
+
+  const uncovered = [...new Set(classes.map(c => c.grade))]
+    .filter(g => !covered.has(g))
+    .sort((a, b) => b - a);
+
+  for (const ug of uncovered) {
+    let inserted = false;
+    for (let i = 0; i < orderedGroups.length; i++) {
+      if (ug > Math.min(...orderedGroups[i])) {
+        orderedGroups.splice(i, 0, [ug]);
+        inserted = true;
+        break;
+      }
+    }
+    if (!inserted) orderedGroups.push([ug]);
+  }
+
+  const pages: GradeGroupPage[] = [];
+  for (const grades of orderedGroups) {
+    const groupClasses = classes
+      .filter(c => grades.includes(c.grade))
+      .sort(compareClassesByGradeDescLetterAsc);
+
+    if (groupClasses.length === 0) continue;
+
+    const baseLabel = formatGradeGroupLabel(grades);
+    const totalSubPages = Math.max(1, Math.ceil(groupClasses.length / safeMax));
+    for (let s = 0; s < totalSubPages; s++) {
+      const slice = groupClasses.slice(s * safeMax, (s + 1) * safeMax);
+      pages.push({
+        pageIndex: pages.length,
+        groupKey: `${grades.join('-')}_p${s + 1}`,
+        groupLabel: totalSubPages > 1 ? `${baseLabel} (${s + 1}/${totalSubPages})` : baseLabel,
+        grades,
+        subPage: s + 1,
+        totalSubPages,
+        classes: slice
+      });
+    }
+  }
+  return pages;
+}
 
 function toSec(hhmm: string): number {
   if (!hhmm || !hhmm.includes(':')) return -1;
@@ -123,6 +238,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [clock, setClock] = useState(() => getBishkekClientClock(0));
   const [pageIdx, setPageIdx] = useState(0);
+  const [manualSelectEpoch, setManualSelectEpoch] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [attendanceTick, setAttendanceTick] = useState(0);
 
@@ -190,7 +306,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     return () => clearInterval(timer);
   }, [clockOffsetMs]);
 
-  // Track exact available rows container height so the bottom row is NEVER cut off
+  // Measure exact available table body height so no row is ever clipped or partially visible
   useEffect(() => {
     const updateSizes = () => {
       setViewportHeight(window.innerHeight);
@@ -215,7 +331,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   const shiftSwitchTime = data?.shiftSwitchTime || data?.shiftStatus?.shiftSwitchTime || '13:00';
   const switchSec = toSec(shiftSwitchTime);
 
-  // Instant automatic shift switching at 13:00:00 (configurable) without browser refresh
+  // Automatic shift switching at 13:00:00 (Asia/Bishkek) without browser refresh
   const liveActiveShift = useMemo(() => {
     if (shiftMode === '1' || shiftMode === '2' || shiftMode === '3') {
       return Number(shiftMode);
@@ -224,7 +340,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     return clock.secondsOfDay < cutoff ? 1 : 2;
   }, [shiftMode, switchSec, clock.secondsOfDay]);
 
-  // Reset pagination to first page and refresh payload seamlessly when shift changes
+  // Automatically reset to the first available grade group when the shift changes
   const prevShiftRef = useRef<number>(liveActiveShift);
   useEffect(() => {
     if (prevShiftRef.current !== liveActiveShift) {
@@ -234,39 +350,49 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     }
   }, [liveActiveShift]);
 
-  // Strictly filter classes by active shift (NEVER mix Shift 1 and Shift 2 when shiftMode !== 'all')
+  // Filter classes strictly for the active shift (never mix Shift 1 and Shift 2)
   const activeShiftClasses = useMemo(() => {
-    const pool = data?.allMonitorClasses ?? data?.classes ?? [];
-    if (shiftMode === 'all') return pool;
-    return pool.filter(c => c.shift === liveActiveShift);
+    const pool = (data?.allMonitorClasses ?? data?.classes ?? []).filter(c => c.is_individual !== 1);
+    const filtered = shiftMode === 'all' ? pool : pool.filter(c => c.shift === liveActiveShift);
+    return [...filtered].sort(compareClassesByGradeDescLetterAsc);
   }, [data?.allMonitorClasses, data?.classes, shiftMode, liveActiveShift]);
 
   const showTeacher = data?.monitor?.show_teacher !== 0;
   const showTime = data?.monitor?.show_time !== 0;
   const fontSize = data?.monitor?.font_size || 'md';
 
-  // Fit as many readable rows as possible on one page without ever cutting off the bottom row
-  const effectivePerPage = useMemo(() => {
+  // Safe max rows per page for 3-line cells (Subject + Time + Teacher with natural multiline wrapping)
+  const effectiveMaxRowsPerPage = useMemo(() => {
     const isFullHd = viewportHeight >= 900;
-    const baseMinRow =
-      showTeacher || showTime
-        ? isFullHd
-          ? 56
-          : 48
-        : isFullHd
-        ? 46
-        : 40;
-    const fontDelta = fontSize === 'lg' ? 8 : fontSize === 'sm' ? -5 : 0;
-    const minRowHeight = Math.max(36, baseMinRow + fontDelta);
+    const extraLines = (showTime ? 1 : 0) + (showTeacher ? 1 : 0);
+    const baseMinRow = isFullHd
+      ? 56 + extraLines * 11
+      : 48 + extraLines * 9;
+    const fontDelta = fontSize === 'lg' ? 8 : fontSize === 'sm' ? -6 : 0;
+    const minRowHeight = Math.max(46, baseMinRow + fontDelta);
     const maxFitting = Math.max(4, Math.floor(bodyHeight / minRowHeight));
-    const configured = Math.max(4, Math.min(20, data?.monitor?.classes_per_page || 15));
+    const configured = Math.max(4, Math.min(20, data?.monitor?.classes_per_page || 12));
     return Math.min(configured, maxFitting);
   }, [bodyHeight, viewportHeight, showTeacher, showTime, fontSize, data?.monitor?.classes_per_page]);
 
-  const totalPages = Math.max(1, Math.ceil(activeShiftClasses.length / effectivePerPage));
+  const configuredGradeGroups = useMemo(
+    () => data?.gradeGroups || parseGradeGroups(data?.monitor?.grade_groups_json),
+    [data?.gradeGroups, data?.monitor?.grade_groups_json]
+  );
+
+  // Strict grade-based pages (Page 1: 11–10, Page 2: 9–8, Page 3: 7, Page 4: 5; skipping empty groups for active shift)
+  const gradePages = useMemo(
+    () => buildClientGradePages(activeShiftClasses, configuredGradeGroups, effectiveMaxRowsPerPage),
+    [activeShiftClasses, configuredGradeGroups, effectiveMaxRowsPerPage]
+  );
+
+  const totalPages = Math.max(1, gradePages.length);
+  const safePageIdx = pageIdx >= totalPages ? 0 : pageIdx;
+  const currentPage = gradePages[safePageIdx] || null;
+  const visibleClasses = currentPage?.classes || [];
   const intervalSec = Math.max(5, data?.monitor?.page_interval_sec || 10);
 
-  // If all classes fit on one page, pagination is disabled; otherwise rotate every 10s (configurable)
+  // Rotate grade groups every 10 seconds (configurable); resets timer on manual page selection
   useEffect(() => {
     setPageIdx(p => (p >= totalPages ? 0 : p));
     if (totalPages <= 1) return;
@@ -274,7 +400,13 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       setPageIdx(prev => (prev + 1) % totalPages);
     }, intervalSec * 1000);
     return () => clearInterval(tmr);
-  }, [totalPages, intervalSec]);
+  }, [totalPages, intervalSec, manualSelectEpoch]);
+
+  const selectPageManually = (idx: number) => {
+    const normalized = ((idx % totalPages) + totalPages) % totalPages;
+    setPageIdx(normalized);
+    setManualSelectEpoch(n => n + 1);
+  };
 
   const entryMap = useMemo(() => {
     const map = new Map<string, DisplayPayload['entries'][number]>();
@@ -296,7 +428,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     return map;
   }, [data?.lessonPeriods]);
 
-  // Real-time school day status computed every second from actual class lesson times (lessons 1..6)
+  // Real-time school day status computed every second from actual class lesson times
   const liveDayStatus = useMemo<SchoolDayStatus>(() => {
     const shiftLabel = `${liveActiveShift}-смена`;
     const isHoliday = Boolean(data?.shiftStatus?.isHoliday);
@@ -314,9 +446,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     }
 
     const nowSec = clock.secondsOfDay;
-    const regularClasses = activeShiftClasses.filter(c => c.is_individual !== 1);
-    const statusClasses = regularClasses.length > 0 ? regularClasses : activeShiftClasses;
-    const activeIds = new Set(statusClasses.map(c => c.id));
+    const activeIds = new Set(activeShiftClasses.map(c => c.id));
     const windows: Array<{ st: number; et: number; lessonNumber: number }> = [];
     const seen = new Set<string>();
 
@@ -389,7 +519,6 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       }
     }
 
-    // Shift 1 earliest start across monitor so Shift 2 knows the school day already began
     let shift1Start = firstStart;
     if (liveActiveShift >= 2 && shiftMode === 'auto') {
       const s1Ids = new Set((data?.allMonitorClasses || []).filter(c => c.shift === 1).map(c => c.id));
@@ -403,7 +532,6 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       shift1Start = minS1 < Infinity ? Math.min(firstStart, minS1) : Math.min(firstStart, 8 * 3600);
     }
 
-    // 1. Before lessons
     if (nowSec < shift1Start) {
       return {
         phase: 'before_lessons',
@@ -416,7 +544,6 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       };
     }
 
-    // 2. After final lesson of the day
     const isEndOfDay =
       nowSec >= lastEnd && (liveActiveShift >= 2 || shiftMode === '1' || shiftMode === '2' || shiftMode === '3');
     if (isEndOfDay) {
@@ -431,7 +558,6 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       };
     }
 
-    // 3. Active lesson
     if (activeLessonNum !== null && activeEndSoonest < Infinity) {
       return {
         phase: 'in_lesson',
@@ -444,7 +570,6 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       };
     }
 
-    // 4. Break
     return {
       phase: 'break',
       label: 'Тыныгуу',
@@ -466,29 +591,42 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     }
   };
 
-  const visibleClasses = activeShiftClasses.slice(pageIdx * effectivePerPage, (pageIdx + 1) * effectivePerPage);
   const priorityAnnouncements = (data?.announcements || []).filter(a => a.priority === 'high');
   const normalAnnouncements = (data?.announcements || []).filter(a => a.priority !== 'high');
 
-  // Adaptive typography for HD (1366x768) and Full HD (1920x1080) without ever truncating subject names
-  const denseRows = visibleClasses.length >= 13;
+  // Increase font sizes dynamically when fewer classes are displayed on the current grade-group page!
+  const rowCount = visibleClasses.length;
+  const isSpaciousPage = rowCount > 0 && rowCount <= 4; // e.g., Page 1: Grades 11 & 10 (4 classes)
+  const isMediumPage = rowCount >= 5 && rowCount <= 6;   // e.g., Grade 5 (6 classes)
+
+  const classColSizeCls = isSpaciousPage
+    ? 'text-sm xl:text-xl'
+    : isMediumPage
+    ? 'text-xs xl:text-lg'
+    : 'text-xs xl:text-base';
+
   const subjSizeCls =
     fontSize === 'lg'
-      ? denseRows
-        ? 'text-[13px] xl:text-[15px]'
-        : 'text-[14px] xl:text-[17px]'
+      ? isSpaciousPage
+        ? 'text-sm xl:text-lg'
+        : isMediumPage
+        ? 'text-[13px] xl:text-base'
+        : 'text-xs xl:text-[15px]'
       : fontSize === 'sm'
-      ? 'text-[11px] xl:text-[13px]'
-      : denseRows
-      ? 'text-[12px] xl:text-[14px]'
-      : 'text-[13px] xl:text-[15px]';
+      ? isSpaciousPage
+        ? 'text-xs xl:text-sm'
+        : 'text-[11px] xl:text-xs'
+      : isSpaciousPage
+      ? 'text-[13px] xl:text-base'
+      : isMediumPage
+      ? 'text-xs xl:text-[15px]'
+      : 'text-[11px] xl:text-[13.5px]';
 
-  const subInfoCls =
-    fontSize === 'lg'
-      ? 'text-[11px] xl:text-[12px]'
-      : denseRows
-      ? 'text-[10px] xl:text-[11px]'
-      : 'text-[10px] xl:text-[12px]';
+  const metaLineCls = isSpaciousPage
+    ? 'text-[11px] xl:text-xs'
+    : isMediumPage
+    ? 'text-[10px] xl:text-xs'
+    : 'text-[9.5px] xl:text-[11px]';
 
   const statusBadgeCls =
     liveDayStatus.phase === 'in_lesson'
@@ -501,7 +639,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#060D1F] text-slate-100 select-none overflow-hidden">
-      {/* Compact Full-Screen Smart TV Header */}
+      {/* Top Smart TV Kiosk Header */}
       <header className="flex items-center justify-between px-3 xl:px-5 py-2 bg-[#0B1633] border-b border-slate-800/90 shrink-0 gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 xl:w-9 xl:h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-bold text-sm xl:text-base text-white shrink-0">
@@ -512,7 +650,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
               {data?.schoolName || 'Гафур Гулям атындагы жалпы орто билим берүү мектеби'}
             </h1>
             <div className="flex items-center gap-2 text-[11px] xl:text-xs text-slate-300 mt-0.5 flex-wrap">
-              <span className="font-medium text-indigo-300 truncate max-w-[220px] xl:max-w-[320px]">
+              <span className="font-medium text-indigo-300 truncate max-w-[180px] xl:max-w-[260px]">
                 {data?.monitor?.name || `Монитор ${monitorNumber}`}
               </span>
               <span>•</span>
@@ -528,19 +666,70 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
               <span className="font-semibold text-slate-200">
                 {getDayName(lang, data?.dayOfWeek || clock.dayOfWeek || 1)}
               </span>
-              {totalPages > 1 && (
+
+              {/* Active Grade Group Badge */}
+              {currentPage && (
                 <>
                   <span>•</span>
-                  <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-100 font-mono font-bold">
-                    {pageIdx + 1} / {totalPages}
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-blue-500/25 border border-blue-400/40 text-blue-100 font-extrabold">
+                    <Layers className="w-3 h-3 text-blue-300" />
+                    {currentPage.groupLabel}
                   </span>
+                </>
+              )}
+
+              {/* Page Counter & Manual Grade-Group Page Selector */}
+              {gradePages.length > 0 && (
+                <>
+                  <span>•</span>
+                  <div className="inline-flex items-center gap-1 bg-slate-900/90 border border-slate-700/80 rounded-lg px-1.5 py-0.5">
+                    {totalPages > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => selectPageManually(safePageIdx - 1)}
+                        title="Мурунку бет"
+                        className="p-0.5 rounded hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <span className="px-1.5 font-mono font-bold text-slate-100">
+                      {safePageIdx + 1} / {totalPages}
+                    </span>
+                    {totalPages > 1 &&
+                      gradePages.map((gp, idx) => (
+                        <button
+                          key={gp.groupKey}
+                          type="button"
+                          onClick={() => selectPageManually(idx)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
+                            idx === safePageIdx
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                          }`}
+                        >
+                          {gp.grades.join('–')}
+                          {gp.totalSubPages > 1 ? `.${gp.subPage}` : ''}
+                        </button>
+                      ))}
+                    {totalPages > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => selectPageManually(safePageIdx + 1)}
+                        title="Кийинки бет"
+                        className="p-0.5 rounded hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </>
               )}
             </div>
           </div>
         </div>
 
-        {/* Right: Optional Countdown + Bishkek Clock + Connection */}
+        {/* Right: Countdown + Bishkek Clock + Network Status */}
         <div className="flex items-center gap-3 xl:gap-4 shrink-0">
           {liveDayStatus.showCountdown && liveDayStatus.nextSeconds !== null && (
             <div className="flex items-center gap-2 px-2.5 py-1 rounded-xl bg-slate-900/90 border border-slate-700/80">
@@ -616,7 +805,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
             ))}
           </div>
 
-          {/* Class Rows — Measured container ensures bottom row is never cut off */}
+          {/* Class Rows — Dynamic row heights, full subject names, 3 separate lines, zero clipping */}
           <div ref={tableBodyRef} className="flex-1 min-h-0 overflow-hidden flex flex-col">
             {visibleClasses.length === 0 ? (
               <div className="flex-1 flex items-center justify-center text-slate-400 text-sm">
@@ -624,7 +813,8 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
               </div>
             ) : (
               <div
-                className="flex-1 min-h-0 grid divide-y divide-slate-800/80"
+                key={currentPage?.groupKey || 'page'}
+                className="flex-1 min-h-0 grid divide-y divide-slate-800/80 transition-opacity duration-200"
                 style={{ gridTemplateRows: `repeat(${visibleClasses.length}, minmax(0, 1fr))` }}
               >
                 {visibleClasses.map(cls => (
@@ -632,7 +822,9 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                     key={cls.id}
                     className="grid grid-cols-[84px_repeat(6,minmax(0,1fr))] xl:grid-cols-[106px_repeat(6,minmax(0,1fr))] min-h-0 overflow-hidden"
                   >
-                    <div className="px-1.5 flex items-center justify-center text-center font-extrabold text-xs xl:text-base text-indigo-200 bg-[#0D1834] border-r border-slate-800 leading-tight break-words">
+                    <div
+                      className={`px-1.5 flex items-center justify-center text-center font-extrabold text-indigo-200 bg-[#0D1834] border-r border-slate-800 leading-tight break-words ${classColSizeCls}`}
+                    >
                       {cls.name}
                     </div>
 
@@ -662,7 +854,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                         } else if (isActive) {
                           cellClass = 'bg-emerald-500/25 border border-emerald-400/80 ring-1 ring-inset ring-emerald-400/40';
                         } else if (isCompleted) {
-                          cellClass = 'bg-slate-800/45 opacity-70';
+                          cellClass = 'bg-slate-800/45 opacity-75';
                         } else if (isUpcoming) {
                           cellClass = 'bg-blue-500/10 border border-blue-500/20';
                         }
@@ -670,47 +862,50 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
 
                       const groups = entry?.groups || [];
                       const hasGroups = groups.length > 1;
+                      // Always preserve full original subject name — NEVER use truncated subject_short!
                       const fullSubject = entry?.subject_name || '';
 
                       return (
                         <div
                           key={lessonNum}
-                          className={`px-2 py-0.5 border-r last:border-r-0 border-slate-800/70 flex flex-col justify-center min-w-0 min-h-0 overflow-hidden ${cellClass}`}
+                          className={`px-2 py-1 border-r last:border-r-0 border-slate-800/70 flex flex-col justify-center gap-0.5 min-w-0 min-h-0 overflow-hidden ${cellClass}`}
                         >
                           {entry && fullSubject ? (
                             <>
-                              <div className="flex items-start justify-between gap-1.5 min-w-0">
-                                <span
-                                  className={`font-bold whitespace-normal break-words leading-[1.15] ${subjSizeCls} ${
-                                    entry.status === 'cancelled'
-                                      ? 'line-through text-rose-200'
-                                      : entry.status === 'substitution'
-                                      ? 'text-amber-200'
-                                      : isActive
-                                      ? 'text-emerald-100'
-                                      : 'text-white'
-                                  }`}
-                                >
-                                  {fullSubject}
-                                </span>
-                                {showTime && startTime && (
-                                  <span className="text-[9px] xl:text-[10px] font-mono text-slate-300/80 shrink-0 leading-tight pt-0.5">
-                                    {startTime}
-                                    {endTime ? `–${endTime}` : ''}
-                                  </span>
-                                )}
+                              {/* Line 1: Full Subject Name (never truncated, natural multiline wrapping) */}
+                              <div
+                                className={`font-bold whitespace-normal break-words leading-[1.15] ${subjSizeCls} ${
+                                  entry.status === 'cancelled'
+                                    ? 'line-through text-rose-200'
+                                    : entry.status === 'substitution'
+                                    ? 'text-amber-200'
+                                    : isActive
+                                    ? 'text-emerald-100'
+                                    : 'text-white'
+                                }`}
+                              >
+                                {fullSubject}
                               </div>
 
+                              {/* Line 2: Lesson Time on its own separate line */}
+                              {showTime && startTime && (
+                                <div className={`font-mono text-indigo-200/80 leading-tight ${metaLineCls}`}>
+                                  {startTime}
+                                  {endTime ? `–${endTime}` : ''}
+                                </div>
+                              )}
+
+                              {/* Line 3: Teacher Name on its own separate line */}
                               {hasGroups ? (
                                 showTeacher ? (
-                                  <div className={`text-slate-300 leading-tight whitespace-normal break-words ${subInfoCls}`}>
+                                  <div className={`text-slate-300 leading-tight whitespace-normal break-words ${metaLineCls}`}>
                                     {groups
                                       .map(g => `${g.group_number ? `${g.group_number}-топ: ` : ''}${g.teacher_short || ''}`)
                                       .filter(Boolean)
                                       .join(' • ')}
                                   </div>
                                 ) : (
-                                  <div className={`text-slate-300/80 leading-tight ${subInfoCls}`}>
+                                  <div className={`text-slate-300/80 leading-tight ${metaLineCls}`}>
                                     {groups
                                       .map(g => (g.group_number ? `${g.group_number}-топ` : ''))
                                       .filter(Boolean)
@@ -719,7 +914,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                 )
                               ) : (
                                 showTeacher && (
-                                  <div className={`text-slate-300/90 leading-tight whitespace-normal break-words ${subInfoCls}`}>
+                                  <div className={`text-slate-300/95 leading-tight whitespace-normal break-words ${metaLineCls}`}>
                                     {entry.status === 'cancelled' ? (
                                       <span className="text-rose-300 font-semibold">{t(lang, 'cancelled')}</span>
                                     ) : entry.status === 'substitution' ? (
@@ -746,7 +941,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
           </div>
         </div>
 
-        {/* 20% Persistent Teacher QR Attendance Panel (stays visible across shift switches & pagination) */}
+        {/* 20% Persistent Teacher QR Attendance Panel (never resets countdown when pages rotate or shifts switch) */}
         <QrAttendancePanel
           monitorNumber={monitorNumber}
           connected={connected}

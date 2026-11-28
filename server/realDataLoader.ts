@@ -294,12 +294,12 @@ export async function loadInitialRealPdfsIfNeeded(db: CompatDatabase) {
   db.prepare(`INSERT OR IGNORE INTO bell_schedules (shift, lesson_number, start_time, end_time, enabled, approved) VALUES (2, 7, '17:55', '18:40', 1, 0)`).run();
 
   // Configure initial 3 displays per specification:
-  // Display 1: all school classes with automatic pagination
-  // Display 2: Grades 1-5
-  // Display 3: Grades 6-11
-  db.prepare(`UPDATE monitors SET display_mode = 'all', grade_min = 1, grade_max = 11, page_interval_sec = 10, classes_per_page = 15 WHERE monitor_number = 1`).run();
-  db.prepare(`UPDATE monitors SET display_mode = 'grades', grade_min = 1, grade_max = 5, page_interval_sec = 10, classes_per_page = 15 WHERE monitor_number = 2`).run();
-  db.prepare(`UPDATE monitors SET display_mode = 'grades', grade_min = 6, grade_max = 11, page_interval_sec = 10, classes_per_page = 15 WHERE monitor_number = 3`).run();
+  // Display 1: all school classes with automatic grade-based pagination
+  // Display 2: Grades 1-5 (primary school)
+  // Display 3: Grades 5-11 (upper/middle grades: [11,10], [9,8], [7], [5])
+  db.prepare(`UPDATE monitors SET display_mode = 'all', grade_min = 1, grade_max = 11, page_interval_sec = 10, classes_per_page = 12, grade_groups_json = '[[11,10],[9,8],[7],[5],[4,3],[2,1]]' WHERE monitor_number = 1`).run();
+  db.prepare(`UPDATE monitors SET display_mode = 'grades', grade_min = 1, grade_max = 5, page_interval_sec = 10, classes_per_page = 12, grade_groups_json = '[[5],[4,3],[2,1]]' WHERE monitor_number = 2`).run();
+  db.prepare(`UPDATE monitors SET display_mode = 'grades', grade_min = 5, grade_max = 11, page_interval_sec = 10, classes_per_page = 12, grade_groups_json = '[[11,10],[9,8],[7],[5]]' WHERE monitor_number = 3`).run();
   db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES ('shift_switch_time', '13:00')`).run();
 
   logActivity(db, 'info', 'pdf_import', `Чыныгы мектеп жадыбалы (10 PDF) ийгиликтүү жүктөлдү`, {
