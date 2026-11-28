@@ -247,6 +247,11 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   const [manualSelectEpoch, setManualSelectEpoch] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [attendanceTick, setAttendanceTick] = useState(0);
+  const [forceLiveHighlight, setForceLiveHighlight] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('preview') === '1' || params.get('highlight') === '1';
+  });
 
   const tableBodyRef = useRef<HTMLDivElement | null>(null);
   const [bodyHeight, setBodyHeight] = useState<number>(() =>
@@ -442,10 +447,11 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     const shiftLabel = `${liveActiveShift}-смена`;
     const isHoliday = Boolean(data?.shiftStatus?.isHoliday);
     const isWeekend = Boolean(data?.shiftStatus?.isWeekend);
-    // Edge case: if a future school day's timetable is displayed (e.g. Monday preview on a weekend), never highlight as active!
+    // Edge case: if a future school day's timetable is displayed (e.g. Monday preview on a weekend),
+    // do not highlight as active unless the user explicitly toggled live preview highlighting.
     const isFutureDayPreview = Boolean(data?.dayOfWeek && clock.dayOfWeek !== data.dayOfWeek);
 
-    if (isHoliday || isFutureDayPreview) {
+    if ((isHoliday || isFutureDayPreview) && !forceLiveHighlight) {
       return {
         phase: isWeekend ? 'weekend' : 'holiday',
         label: data?.shiftStatus?.holidayTitle || t(lang, 'holiday'),
@@ -643,7 +649,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       nextSeconds: nextStartSoonest < Infinity ? Math.max(0, nextStartSoonest - nowSec) : null,
       nextLabel: nextStartLessonNum !== null ? `${nextStartLessonNum}-сабак (${nextStartStr})` : ''
     };
-  }, [data, activeShiftClasses, clock.secondsOfDay, clock.dayOfWeek, liveActiveShift, shiftMode, lang]);
+  }, [data, activeShiftClasses, clock.secondsOfDay, clock.dayOfWeek, liveActiveShift, shiftMode, lang, forceLiveHighlight]);
 
   // Only highlight a column header if EVERY visible class on the current page is actively attending that lesson
   const activeColumnHeaders = useMemo(() => {
@@ -759,6 +765,23 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
               <span className="font-semibold text-slate-200">
                 {getDayName(lang, data?.dayOfWeek || clock.dayOfWeek || 1)}
               </span>
+
+              {/* On weekends/holidays, allow 1-click live lesson highlight preview at current time */}
+              {(Boolean(data?.shiftStatus?.isHoliday) || Boolean(data?.dayOfWeek && clock.dayOfWeek !== data.dayOfWeek)) && (
+                <button
+                  type="button"
+                  onClick={() => setForceLiveHighlight(v => !v)}
+                  title="Учурдагы саат боюнча өтүлүп жаткан сабакты түс менен белгилеп көрсөтүү"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border text-[11px] font-bold transition cursor-pointer ${
+                    forceLiveHighlight
+                      ? 'bg-[#14553E] border-[#4ADE80] text-[#86EFAC]'
+                      : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/25'
+                  }`}
+                >
+                  <span className="w-2 h-2 rounded-full bg-[#4ADE80]" />
+                  {forceLiveHighlight ? 'Дем алыш режими' : 'Сабакты түс менен көрүү'}
+                </button>
+              )}
 
               {/* Active Grade Group Badge */}
               {currentPage && (

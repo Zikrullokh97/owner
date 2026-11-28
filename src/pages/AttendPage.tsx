@@ -29,6 +29,18 @@ interface AttendanceRecord {
   note: string;
 }
 
+interface TeacherTodayLesson {
+  id: number;
+  shift: number;
+  lesson_number: number;
+  class_name: string;
+  subject_name: string;
+  start_time: string;
+  end_time: string;
+  room_name: string | null;
+  group_number: number | null;
+}
+
 interface TeacherStatusPayload {
   serverNow: { dateStr: string; timeStr: string; hhmm: string };
   serverEpochMs: number;
@@ -37,6 +49,9 @@ interface TeacherStatusPayload {
   availabilityEnd: string;
   teacher: { id: number; full_name: string; short_name: string; phone: string } | null;
   todaySchedule: { work_start_time: string; work_end_time: string; grace_minutes: number } | null;
+  todayLessons?: TeacherTodayLesson[];
+  lessonsDayOfWeek?: number;
+  lessonsIsPreviewDay?: boolean;
   todayRecord: AttendanceRecord | null;
   recentHistory: Array<{
     attendance_date: string;
@@ -50,6 +65,13 @@ interface TeacherStatusPayload {
   tokenState: 'missing' | 'valid' | 'expired' | 'invalid';
   remainingSeconds: number;
   displayName: string;
+}
+
+function toSec(hhmm: string): number {
+  if (!hhmm || !hhmm.includes(':')) return -1;
+  const [h, m] = hhmm.split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return -1;
+  return h * 3600 + m * 60;
 }
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
@@ -422,6 +444,86 @@ export const AttendPage: React.FC = () => {
             )}
           </div>
         </section>
+
+        {/* Teacher's Today Lessons with Real-Time Active Lesson Highlighting (#14553E / #4ADE80 / #86EFAC) */}
+        {statusData?.todayLessons && statusData.todayLessons.length > 0 && (
+          <section className="rounded-2xl bg-[#0B1633] border border-slate-800 p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-sm text-white flex items-center gap-2">
+                <Clock className="w-4 h-4 text-[#4ADE80]" />
+                {statusData.lessonsIsPreviewDay ? 'Дүйшөмбү сабактары (жадыбал)' : 'Бүгүнкү сабактар'}
+              </h2>
+              <span className="text-[11px] text-slate-400 font-mono">{clock.hhmm}</span>
+            </div>
+
+            <div className="space-y-2">
+              {(() => {
+                const nowSec = clock.secondsOfDay;
+                let nextUpcomingId: string | null = null;
+                let nextUpcomingSec = Infinity;
+                for (const l of statusData.todayLessons) {
+                  const st = toSec(l.start_time);
+                  const et = toSec(l.end_time);
+                  if (st > nowSec && et > st && st < nextUpcomingSec) {
+                    nextUpcomingSec = st;
+                    nextUpcomingId = `${l.id}_${l.group_number ?? 0}`;
+                  }
+                }
+
+                return statusData.todayLessons.map(l => {
+                  const key = `${l.id}_${l.group_number ?? 0}`;
+                  const st = toSec(l.start_time);
+                  const et = toSec(l.end_time);
+                  const hasTime = st >= 0 && et > st;
+                  const isActive = hasTime && nowSec >= st && nowSec < et;
+                  const isCompleted = hasTime && nowSec >= et;
+                  const isNext = hasTime && key === nextUpcomingId;
+
+                  const cardCls = isActive
+                    ? 'bg-[#14553E] ring-2 ring-inset ring-[#4ADE80] text-[#86EFAC]'
+                    : isNext
+                    ? 'bg-blue-500/15 ring-1 ring-inset ring-blue-400/40 text-sky-100'
+                    : isCompleted
+                    ? 'bg-slate-800/45 text-slate-400 opacity-70'
+                    : 'bg-slate-900/80 border border-slate-800 text-slate-200';
+
+                  return (
+                    <div key={key} className={`p-3 rounded-xl flex items-center justify-between gap-2 ${cardCls}`}>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded bg-indigo-500/25 text-indigo-200 font-extrabold text-xs">
+                            {l.class_name}
+                          </span>
+                          <span className="font-bold text-sm truncate">{l.subject_name}</span>
+                          {l.group_number && (
+                            <span className="text-[11px] opacity-80">({l.group_number}-топ)</span>
+                          )}
+                        </div>
+                        <div className="text-xs font-mono mt-1 opacity-90">
+                          {l.lesson_number}-сабак • {l.start_time}–{l.end_time}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        {isActive ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0D3B2A] border border-[#4ADE80] text-[#86EFAC] text-xs font-extrabold">
+                            <span className="w-2 h-2 rounded-full bg-[#4ADE80]" />
+                            Сабак жүрүп жатат
+                          </span>
+                        ) : isNext ? (
+                          <span className="px-2 py-0.5 rounded bg-blue-500/25 text-sky-200 text-[11px] font-bold">
+                            Кийинки сабак
+                          </span>
+                        ) : isCompleted ? (
+                          <span className="text-[11px] text-slate-400 font-medium">Өтүлдү</span>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+          </section>
+        )}
 
         {/* Today's Attendance Summary & Recent History */}
         <section className="rounded-2xl bg-[#0B1633] border border-slate-800 p-4 space-y-3">

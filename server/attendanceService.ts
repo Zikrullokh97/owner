@@ -437,6 +437,86 @@ export async function issueDisplayQrToken(
   };
 }
 
+export interface TeacherTodayLesson {
+  id: number;
+  shift: number;
+  lesson_number: number;
+  class_name: string;
+  subject_name: string;
+  start_time: string;
+  end_time: string;
+  room_name: string | null;
+  group_number: number | null;
+}
+
+export function getTeacherLessonsForDay(
+  db: CompatDatabase,
+  teacherId: number,
+  dayOfWeek: number
+): { effectiveDayOfWeek: number; isPreviewDay: boolean; lessons: TeacherTodayLesson[] } {
+  const isPreviewDay = dayOfWeek === 0 || dayOfWeek === 6;
+  const effectiveDay = dayOfWeek >= 1 && dayOfWeek <= 5 ? dayOfWeek : 1;
+
+  const directRows = db
+    .prepare(
+      `SELECT t.id, t.shift, t.lesson_number,
+              CASE WHEN c.is_individual = 1 AND c.display_name != '' THEN c.display_name ELSE c.name END AS class_name,
+              s.name AS subject_name,
+              COALESCE(NULLIF(t.start_time, ''), lp.start_time, '') AS start_time,
+              COALESCE(NULLIF(t.end_time, ''), lp.end_time, '') AS end_time,
+              r.name AS room_name,
+              NULL AS group_number
+       FROM timetable_entries t
+       JOIN classes c ON c.id = t.class_id
+       LEFT JOIN subjects s ON s.id = t.subject_id
+       LEFT JOIN lesson_periods lp ON lp.class_id = t.class_id AND lp.lesson_number = t.lesson_number
+       LEFT JOIN classrooms r ON r.id = t.classroom_id
+       WHERE (t.teacher_id = ? OR t.substitute_teacher_id = ?)
+         AND t.day_of_week = ?
+         AND t.status != 'cancelled'`
+    )
+    .all(teacherId, teacherId, effectiveDay) as TeacherTodayLesson[];
+
+  const groupRows = db
+    .prepare(
+      `SELECT t.id, t.shift, t.lesson_number,
+              CASE WHEN c.is_individual = 1 AND c.display_name != '' THEN c.display_name ELSE c.name END AS class_name,
+              COALESCE(gs.name, s.name) AS subject_name,
+              COALESCE(NULLIF(t.start_time, ''), lp.start_time, '') AS start_time,
+              COALESCE(NULLIF(t.end_time, ''), lp.end_time, '') AS end_time,
+              r.name AS room_name,
+              lg.group_number AS group_number
+       FROM lesson_groups lg
+       JOIN timetable_entries t ON t.id = lg.timetable_entry_id
+       JOIN classes c ON c.id = t.class_id
+       LEFT JOIN subjects gs ON gs.id = lg.subject_id
+       LEFT JOIN subjects s ON s.id = t.subject_id
+       LEFT JOIN lesson_periods lp ON lp.class_id = t.class_id AND lp.lesson_number = t.lesson_number
+       LEFT JOIN classrooms r ON r.id = t.classroom_id
+       WHERE lg.teacher_id = ?
+         AND t.day_of_week = ?
+         AND t.status != 'cancelled'`
+    )
+    .all(teacherId, effectiveDay) as TeacherTodayLesson[];
+
+  const byKey = new Map<string, TeacherTodayLesson>();
+  for (const r of [...directRows, ...groupRows]) {
+    if (!r.subject_name) continue;
+    const key = `${r.id}_${r.group_number ?? 0}`;
+    if (!byKey.has(key)) byKey.set(key, r);
+  }
+
+  const lessons = [...byKey.values()].sort((a, b) => {
+    const sa = timeToSeconds(a.start_time);
+    const sb = timeToSeconds(b.start_time);
+    if (sa !== sb) return sa - sb;
+    if (a.shift !== b.shift) return a.shift - b.shift;
+    return a.lesson_number - b.lesson_number;
+  });
+
+  return { effectiveDayOfWeek: effectiveDay, isPreviewDay, lessons };
+}
+
 export function inspectQrTokenForTeacher(
   db: CompatDatabase,
   rawToken: string | undefined,
@@ -458,6 +538,7 @@ export function inspectQrTokenForTeacher(
     .get(teacherId, now.dateStr) as TeacherAttendanceRow | undefined;
 
   const todaySchedule = getTeacherScheduleForDay(db, teacherId, now.dayOfWeek);
+  const teacherDayLessons = getTeacherLessonsForDay(db, teacherId, now.dayOfWeek);
 
   const recentHistory = db
     .prepare(
@@ -514,6 +595,9 @@ export function inspectQrTokenForTeacher(
     availabilityEnd: settings.availability_end,
     teacher: teacher || null,
     todaySchedule,
+    todayLessons: teacherDayLessons.lessons,
+    lessonsDayOfWeek: teacherDayLessons.effectiveDayOfWeek,
+    lessonsIsPreviewDay: teacherDayLessons.isPreviewDay,
     todayRecord: todayRecord || null,
     recentHistory,
     tokenState,
