@@ -294,6 +294,9 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   const [viewportHeight, setViewportHeight] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerHeight : 768
   );
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1366
+  );
 
   const fetchDisplayData = async () => {
     try {
@@ -354,6 +357,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   useEffect(() => {
     const updateSizes = () => {
       setViewportHeight(window.innerHeight);
+      setViewportWidth(window.innerWidth);
       if (tableBodyRef.current) {
         setBodyHeight(tableBodyRef.current.clientHeight);
       }
@@ -772,40 +776,37 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     };
   }, [clock.secondsOfDay, liveDayStatus, data?.entries, data?.bellSchedules]);
 
-  // Increase font sizes dynamically when fewer classes are displayed on the current grade-group page
-  // Scales cleanly across 1366x768, 1920x1080, 2560x1440 and 4K (20-28px subject names on TVs)
+  // Dynamic fluid font sizing based on BOTH available row height and viewport width
+  // Ensures zero vertical/horizontal clipping on 720p, 1366x768, 1920x1080, 2560x1440, 4K, tablets & phones
+  const isMobile = viewportWidth < 768;
   const rowCount = visibleClasses.length;
-  const isSpaciousPage = rowCount > 0 && rowCount <= 4;
-  const isMediumPage = rowCount >= 5 && rowCount <= 6;
+  const { computedSubjPx, computedMetaPx, computedClassPx } = useMemo(() => {
+    const fontMult = fontSize === 'lg' ? 1.12 : fontSize === 'sm' ? 0.88 : 1;
+    if (viewportWidth < 768) {
+      const sPx = Math.round(15 * fontMult);
+      return {
+        computedSubjPx: sPx,
+        computedMetaPx: Math.round(sPx * 0.78),
+        computedClassPx: Math.round(sPx * 1.2)
+      };
+    }
+    const safeRows = Math.max(1, rowCount);
+    const rowH = Math.max(44, (bodyHeight - (safeRows - 1) * 8) / safeRows);
+    const heightRatio = showTeacher && showTime ? 0.21 : showTeacher || showTime ? 0.28 : 0.38;
+    const maxByHeight = rowH * heightRatio;
+    const maxByWidth = viewportWidth * 0.0138;
+    const sPx = Math.round(Math.max(11, Math.min(34, Math.min(maxByHeight, maxByWidth) * fontMult)));
+    return {
+      computedSubjPx: sPx,
+      computedMetaPx: Math.round(Math.max(9, Math.min(18, sPx * 0.66))),
+      computedClassPx: Math.round(Math.max(13, Math.min(36, sPx * 1.16)))
+    };
+  }, [viewportWidth, bodyHeight, rowCount, showTeacher, showTime, fontSize]);
 
-  const classColSizeCls = isSpaciousPage
-    ? 'text-lg xl:text-2xl 2xl:text-3xl'
-    : isMediumPage
-    ? 'text-base xl:text-xl 2xl:text-2xl'
-    : 'text-sm xl:text-lg 2xl:text-xl';
-
-  const subjSizeCls =
-    fontSize === 'lg'
-      ? isSpaciousPage
-        ? 'text-[17px] lg:text-[21px] xl:text-[24px] 2xl:text-[28px]'
-        : isMediumPage
-        ? 'text-[15px] lg:text-[19px] xl:text-[21px] 2xl:text-[24px]'
-        : 'text-[13px] lg:text-[16px] xl:text-[18px] 2xl:text-[21px]'
-      : fontSize === 'sm'
-      ? isSpaciousPage
-        ? 'text-[14px] lg:text-[17px] xl:text-[19px] 2xl:text-[22px]'
-        : 'text-[12px] lg:text-[14px] xl:text-[16px] 2xl:text-[18px]'
-      : isSpaciousPage
-      ? 'text-[16px] lg:text-[20px] xl:text-[22px] 2xl:text-[26px]'
-      : isMediumPage
-      ? 'text-[14px] lg:text-[18px] xl:text-[20px] 2xl:text-[22px]'
-      : 'text-[13px] lg:text-[15px] xl:text-[17px] 2xl:text-[20px]';
-
-  const metaLineCls = isSpaciousPage
-    ? 'text-xs xl:text-sm 2xl:text-base'
-    : isMediumPage
-    ? 'text-[11px] xl:text-xs 2xl:text-sm'
-    : 'text-[10px] xl:text-xs';
+  const tvGridColsStyle = useMemo(
+    () => ({ gridTemplateColumns: 'clamp(68px, 6.8vw, 132px) repeat(6, minmax(0, 1fr))' }),
+    []
+  );
 
   const statusBadgeCls =
     liveDayStatus.phase === 'in_lesson'
@@ -818,18 +819,23 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
 
   return (
     <div
-      className={`h-screen w-screen flex flex-col p-2.5 xl:p-3.5 gap-2.5 xl:gap-3.5 bg-[var(--tv-bg)] text-[var(--tv-text-primary)] select-none overflow-hidden tv-transition ${
+      className={`${
+        isMobile ? 'min-h-screen w-full overflow-y-auto overflow-x-hidden' : 'h-screen w-screen overflow-hidden'
+      } flex flex-col p-2 md:p-2.5 xl:p-3.5 gap-2 md:gap-2.5 xl:gap-3.5 bg-[var(--tv-bg)] text-[var(--tv-text-primary)] select-none tv-transition ${
         resolvedTheme === 'dark' ? 'tv-theme-dark' : 'tv-theme-light'
       }`}
     >
       {/* Top Smart School Header */}
-      <header className="flex items-center justify-between px-4 xl:px-6 py-2.5 rounded-[20px] bg-[var(--tv-panel-bg)] border border-[var(--tv-panel-border)] [box-shadow:var(--tv-panel-shadow)] shrink-0 gap-4 tv-transition">
-        <div className="flex items-center gap-3 flex-1 min-w-0">
-          <div className="w-10 h-10 xl:w-12 xl:h-12 rounded-[14px] bg-[#3B82F6] flex items-center justify-center font-extrabold text-base xl:text-xl text-white shrink-0 shadow-sm">
+      <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between px-3 md:px-4 xl:px-6 py-2 xl:py-2.5 rounded-[20px] bg-[var(--tv-panel-bg)] border border-[var(--tv-panel-border)] [box-shadow:var(--tv-panel-shadow)] shrink-0 gap-2.5 lg:gap-4 tv-transition">
+        <div className="flex items-center gap-2.5 md:gap-3 flex-1 min-w-0">
+          <div className="w-9 h-9 md:w-10 md:h-10 xl:w-12 xl:h-12 rounded-[14px] bg-[#3B82F6] flex items-center justify-center font-extrabold text-sm md:text-base xl:text-xl text-white shrink-0 shadow-sm">
             #{monitorNumber}
           </div>
           <div className="min-w-0 flex-1">
-            <h1 className="text-base xl:text-2xl 2xl:text-3xl font-extrabold tracking-tight text-[var(--tv-text-primary)] truncate leading-tight">
+            <h1
+              className="font-extrabold tracking-tight text-[var(--tv-text-primary)] truncate leading-tight"
+              style={{ fontSize: 'clamp(14px, 1.45vw, 32px)' }}
+            >
               {data?.schoolName || 'Гафур Гулям атындагы жалпы орто билим берүү мектеби'}
             </h1>
             <div className="flex items-center gap-2 text-xs xl:text-sm text-[var(--tv-text-secondary)] mt-1 flex-wrap min-h-[28px]">
@@ -959,7 +965,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
         </div>
 
         {/* Right: Countdown Timer + Progress Bar + Digital Clock + Theme Switcher & Connection */}
-        <div className="flex items-center gap-3 xl:gap-5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2.5 md:gap-3 xl:gap-5 shrink-0">
           {liveDayStatus.showCountdown && liveDayStatus.nextSeconds !== null && (
             <div
               className={`px-3.5 py-1.5 rounded-[14px] border min-w-[180px] xl:min-w-[230px] tv-transition ${
@@ -994,13 +1000,14 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                   </span>
                 </div>
                 <div
-                  className={`text-xl xl:text-3xl font-mono tabular-nums font-extrabold leading-none ${
+                  className={`font-mono tabular-nums font-extrabold leading-none ${
                     liveDayStatus.phase === 'in_lesson'
                       ? 'text-[var(--tv-active-meta)]'
                       : liveDayStatus.phase === 'break'
                       ? 'text-[var(--tv-break-text)]'
                       : 'text-[#3B82F6]'
                   }`}
+                  style={{ fontSize: 'clamp(18px, 1.75vw, 36px)' }}
                 >
                   {formatCountdown(liveDayStatus.nextSeconds)}
                 </div>
@@ -1022,10 +1029,13 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
           )}
 
           <div className="text-right shrink-0">
-            <div className="text-2xl xl:text-4xl 2xl:text-5xl font-mono tabular-nums font-extrabold text-[var(--tv-text-primary)] tracking-wider leading-none">
+            <div
+              className="font-mono tabular-nums font-extrabold text-[var(--tv-text-primary)] tracking-wider leading-none"
+              style={{ fontSize: 'clamp(20px, 2.35vw, 52px)' }}
+            >
               {clock.timeStr}
             </div>
-            <div className="text-xs xl:text-sm text-[var(--tv-text-secondary)] font-mono mt-1">{clock.dateStr}</div>
+            <div className="text-[11px] xl:text-sm text-[var(--tv-text-secondary)] font-mono mt-1">{clock.dateStr}</div>
           </div>
 
           <div className="flex flex-col items-end gap-1.5">
@@ -1099,50 +1109,60 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 overflow-hidden grid grid-cols-1">
-        <div className="min-w-0 min-h-0 rounded-[20px] border border-[var(--tv-panel-border)] bg-[var(--tv-panel-bg)] [box-shadow:var(--tv-panel-shadow)] p-2.5 xl:p-3 overflow-hidden flex flex-col gap-2 tv-transition">
-          {/* Table Header: Класс | 1-сабак | 2-сабак | 3-сабак | 4-сабак | 5-сабак | 6-сабак */}
-          <div className="grid grid-cols-[88px_repeat(6,minmax(0,1fr))] xl:grid-cols-[118px_repeat(6,minmax(0,1fr))] gap-2 shrink-0">
-            <div className="rounded-[14px] px-2 py-2 text-center font-extrabold text-sm xl:text-base text-[var(--tv-text-primary)] bg-[var(--tv-pill-bg)] flex items-center justify-center tv-transition">
-              {t(lang, 'classCol')}
-            </div>
-            {SIX_LESSONS.map(lessonNum => {
-              const colAllActive = Boolean(activeColumnHeaders[lessonNum]);
-              return (
-                <div
-                  key={lessonNum}
-                  className={`rounded-[14px] px-2 py-2 text-center tv-transition ${
-                    colAllActive
-                      ? 'bg-[var(--tv-cell-active-bg)] ring-1 ring-inset ring-[var(--tv-cell-active-border)]'
-                      : 'bg-[var(--tv-pill-bg)]'
-                  }`}
-                >
+      <main className={`flex-1 min-h-0 grid grid-cols-1 ${isMobile ? '' : 'overflow-hidden'}`}>
+        <div
+          className={`min-w-0 min-h-0 rounded-[20px] border border-[var(--tv-panel-border)] bg-[var(--tv-panel-bg)] [box-shadow:var(--tv-panel-shadow)] p-2 md:p-2.5 xl:p-3 flex flex-col gap-2 tv-transition ${
+            isMobile ? '' : 'overflow-hidden'
+          }`}
+        >
+          {/* Table Header (Tablet, Laptop, HD/FHD/4K Smart TV): Класс | 1-сабак .. 6-сабак */}
+          {!isMobile && (
+            <div className="grid gap-2 shrink-0" style={tvGridColsStyle}>
+              <div
+                className="rounded-[14px] px-2 py-2 text-center font-extrabold text-[var(--tv-text-primary)] bg-[var(--tv-pill-bg)] flex items-center justify-center tv-transition"
+                style={{ fontSize: 'clamp(12px, 1vw, 20px)' }}
+              >
+                {t(lang, 'classCol')}
+              </div>
+              {SIX_LESSONS.map(lessonNum => {
+                const colAllActive = Boolean(activeColumnHeaders[lessonNum]);
+                return (
                   <div
-                    className={`text-sm xl:text-base font-extrabold flex items-center justify-center gap-1.5 ${
-                      colAllActive ? 'text-[var(--tv-active-text)]' : 'text-[var(--tv-text-primary)]'
+                    key={lessonNum}
+                    className={`rounded-[14px] px-2 py-2 text-center tv-transition ${
+                      colAllActive
+                        ? 'bg-[var(--tv-cell-active-bg)] ring-1 ring-inset ring-[var(--tv-cell-active-border)]'
+                        : 'bg-[var(--tv-pill-bg)]'
                     }`}
                   >
-                    {colAllActive && <span className="w-2 h-2 rounded-full bg-[#22C55E] shrink-0" />}
-                    <span>
-                      {lessonNum}-{t(lang, 'lesson')}
-                    </span>
+                    <div
+                      className={`font-extrabold flex items-center justify-center gap-1.5 ${
+                        colAllActive ? 'text-[var(--tv-active-text)]' : 'text-[var(--tv-text-primary)]'
+                      }`}
+                      style={{ fontSize: 'clamp(12px, 1vw, 20px)' }}
+                    >
+                      {colAllActive && <span className="w-2 h-2 rounded-full bg-[#22C55E] shrink-0" />}
+                      <span>
+                        {lessonNum}-{t(lang, 'lesson')}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
 
-          {/* Class Rows — Per-class independent lesson status highlighting & adaptive TV typography */}
-          <div ref={tableBodyRef} className="flex-1 min-h-0 overflow-hidden flex flex-col">
+          {/* Class Rows — Per-class independent lesson status highlighting & adaptive typography */}
+          <div ref={tableBodyRef} className={`flex-1 min-h-0 flex flex-col ${isMobile ? '' : 'overflow-hidden'}`}>
             {visibleClasses.length === 0 ? (
-              <div className="flex-1 flex items-center justify-center text-[var(--tv-text-secondary)] text-base">
+              <div className="flex-1 flex items-center justify-center text-[var(--tv-text-secondary)] text-base py-8">
                 Бул смена үчүн бекитилген жадыбал маалыматтары жок
               </div>
             ) : (
               <div
                 key={currentPage?.groupKey || 'page'}
-                className="flex-1 min-h-0 grid gap-2 animate-page-fade"
-                style={{ gridTemplateRows: `repeat(${visibleClasses.length}, minmax(0, 1fr))` }}
+                className={`flex-1 min-h-0 grid gap-2 animate-page-fade ${isMobile ? 'gap-3' : ''}`}
+                style={isMobile ? undefined : { gridTemplateRows: `repeat(${visibleClasses.length}, minmax(0, 1fr))` }}
               >
                 {visibleClasses.map(cls => {
                   const nowSec = clock.secondsOfDay;
@@ -1169,13 +1189,23 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                   return (
                     <div
                       key={cls.id}
-                      className="grid grid-cols-[88px_repeat(6,minmax(0,1fr))] xl:grid-cols-[118px_repeat(6,minmax(0,1fr))] gap-2 min-h-0 overflow-hidden"
+                      className={
+                        isMobile
+                          ? 'flex flex-col gap-2 p-2.5 rounded-[16px] bg-[var(--tv-pill-bg)]/60 border border-[var(--tv-panel-border)]'
+                          : 'grid gap-2 min-h-0 overflow-hidden'
+                      }
+                      style={isMobile ? undefined : tvGridColsStyle}
                     >
                       <div
-                        className={`rounded-[14px] px-2 flex items-center justify-center text-center font-extrabold text-[var(--tv-text-primary)] bg-[var(--tv-class-bg)] [box-shadow:var(--tv-cell-shadow)] leading-tight break-words tv-transition ${classColSizeCls}`}
+                        className={`rounded-[14px] px-2 flex items-center justify-center text-center font-extrabold text-[var(--tv-text-primary)] bg-[var(--tv-class-bg)] [box-shadow:var(--tv-cell-shadow)] leading-tight break-words tv-transition ${
+                          isMobile ? 'py-2' : ''
+                        }`}
+                        style={{ fontSize: `${computedClassPx}px` }}
                       >
                         {cls.name}
                       </div>
+
+                      <div className={isMobile ? 'grid grid-cols-1 sm:grid-cols-2 gap-2' : 'contents'}>
 
                       {SIX_LESSONS.map(lessonNum => {
                         const entry = entryMap.get(`${cls.id}_${lessonNum}`);
@@ -1237,12 +1267,20 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                             key={lessonNum}
                             className={`rounded-[14px] px-2.5 py-1.5 flex flex-col justify-center gap-0.5 min-w-0 min-h-0 overflow-hidden [box-shadow:var(--tv-cell-shadow)] tv-transition ${cellClass}`}
                           >
+                            {isMobile && (
+                              <div
+                                className="font-bold text-[var(--tv-text-secondary)] uppercase tracking-wide"
+                                style={{ fontSize: `${Math.max(10, computedMetaPx - 1)}px` }}
+                              >
+                                {lessonNum}-{t(lang, 'lesson')}
+                              </div>
+                            )}
                             {entry && fullSubject ? (
                               <>
                                 {/* Line 1: Full Subject Name + Status Indicator */}
                                 <div className="flex items-start justify-between gap-1.5 min-w-0">
                                   <div
-                                    className={`font-bold whitespace-normal break-words leading-[1.15] ${subjSizeCls} ${
+                                    className={`font-bold whitespace-normal break-words leading-[1.15] ${
                                       entry.status === 'cancelled'
                                         ? 'line-through text-rose-500'
                                         : isActive
@@ -1253,6 +1291,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                         ? 'text-[var(--tv-text-secondary)]'
                                         : 'text-[var(--tv-text-primary)]'
                                     }`}
+                                    style={{ fontSize: `${computedSubjPx}px` }}
                                   >
                                     {fullSubject}
                                   </div>
@@ -1278,11 +1317,12 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                 {/* Line 2: Lesson Time on its own separate line */}
                                 {showTime && startTime && (
                                   <div
-                                    className={`font-mono leading-tight ${metaLineCls} ${
+                                    className={`font-mono leading-tight ${
                                       isActive
                                         ? 'text-[var(--tv-active-meta)] font-semibold'
                                         : 'text-[var(--tv-text-secondary)]'
                                     }`}
+                                    style={{ fontSize: `${computedMetaPx}px` }}
                                   >
                                     {startTime}
                                     {endTime ? `–${endTime}` : ''}
@@ -1293,11 +1333,12 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                 {hasGroups ? (
                                   showTeacher ? (
                                     <div
-                                      className={`leading-tight whitespace-normal break-words ${metaLineCls} ${
+                                      className={`leading-tight whitespace-normal break-words ${
                                         isActive
                                           ? 'text-[var(--tv-active-meta)] font-medium'
                                           : 'text-[var(--tv-text-secondary)]'
                                       }`}
+                                      style={{ fontSize: `${computedMetaPx}px` }}
                                     >
                                       {groups
                                         .map(g => `${g.group_number ? `${g.group_number}-топ: ` : ''}${g.teacher_short || ''}`)
@@ -1305,7 +1346,10 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                         .join(' • ')}
                                     </div>
                                   ) : (
-                                    <div className={`text-[var(--tv-text-secondary)] leading-tight ${metaLineCls}`}>
+                                    <div
+                                      className="text-[var(--tv-text-secondary)] leading-tight"
+                                      style={{ fontSize: `${computedMetaPx}px` }}
+                                    >
                                       {groups
                                         .map(g => (g.group_number ? `${g.group_number}-топ` : ''))
                                         .filter(Boolean)
@@ -1315,11 +1359,12 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                 ) : (
                                   showTeacher && (
                                     <div
-                                      className={`leading-tight whitespace-normal break-words ${metaLineCls} ${
+                                      className={`leading-tight whitespace-normal break-words ${
                                         isActive
                                           ? 'text-[var(--tv-active-meta)] font-medium'
                                           : 'text-[var(--tv-text-secondary)]'
                                       }`}
+                                      style={{ fontSize: `${computedMetaPx}px` }}
                                     >
                                       {entry.status === 'cancelled' ? (
                                         <span className="text-rose-500 font-semibold">{t(lang, 'cancelled')}</span>
@@ -1340,6 +1385,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                           </div>
                         );
                       })}
+                      </div>
                     </div>
                   );
                 })}
