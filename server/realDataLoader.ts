@@ -296,9 +296,9 @@ export async function loadInitialRealPdfsIfNeeded(db: CompatDatabase) {
   // Configure initial 3 displays per specification:
   // Display 1 & Display 3: Upper/middle grades 5-11 ([11,10], [9,8], [7], [5])
   // Display 2: Primary school Grades 1-5
-  db.prepare(`UPDATE monitors SET display_mode = 'grades', grade_min = 5, grade_max = 11, page_interval_sec = 10, classes_per_page = 12, grade_groups_json = '[[11,10],[9,8],[7],[5]]' WHERE monitor_number = 1`).run();
-  db.prepare(`UPDATE monitors SET display_mode = 'grades', grade_min = 1, grade_max = 5, page_interval_sec = 10, classes_per_page = 12, grade_groups_json = '[[5],[4,3],[2,1]]' WHERE monitor_number = 2`).run();
-  db.prepare(`UPDATE monitors SET display_mode = 'grades', grade_min = 5, grade_max = 11, page_interval_sec = 10, classes_per_page = 12, grade_groups_json = '[[11,10],[9,8],[7],[5]]' WHERE monitor_number = 3`).run();
+  db.prepare(`UPDATE monitors SET display_mode = 'all', grade_min = 1, grade_max = 11, page_interval_sec = 8, classes_per_page = 12, grade_groups_json = '[[11,10],[9],[8],[7],[5],[4],[3],[2],[1]]' WHERE monitor_number = 1`).run();
+  db.prepare(`UPDATE monitors SET display_mode = 'grades', grade_min = 1, grade_max = 5, page_interval_sec = 8, classes_per_page = 12, grade_groups_json = '[[5],[4],[3],[2],[1]]' WHERE monitor_number = 2`).run();
+  db.prepare(`UPDATE monitors SET display_mode = 'grades', grade_min = 5, grade_max = 11, page_interval_sec = 8, classes_per_page = 12, grade_groups_json = '[[11,10],[9],[8],[7],[5]]' WHERE monitor_number = 3`).run();
   db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES ('shift_switch_time', '13:00')`).run();
 
   logActivity(db, 'info', 'pdf_import', `Чыныгы мектеп жадыбалы (10 PDF) ийгиликтүү жүктөлдү`, {

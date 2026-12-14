@@ -1,9 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import { Maximize2, Minimize2, Wifi, WifiOff, Clock, Megaphone, ChevronLeft, ChevronRight, Layers } from 'lucide-react';
+import { Maximize2, Minimize2, Wifi, WifiOff, Clock, Megaphone, ChevronLeft, ChevronRight, Layers, Sun, Moon, Monitor } from 'lucide-react';
 import { formatCountdown, getBishkekClientClock } from '../api';
 import { getDayName, t, type Lang } from '../i18n';
-import { QrAttendancePanel } from '../components/display/QrAttendancePanel';
 
 interface LessonGroup {
   timetable_entry_id: number;
@@ -142,7 +141,7 @@ function compareClassesByGradeDescLetterAsc(a: DisplayClass, b: DisplayClass): n
 }
 
 function parseGradeGroups(raw: unknown): number[][] {
-  const fallback: number[][] = [[11, 10], [9, 8], [7], [5]];
+  const fallback: number[][] = [[11, 10], [9], [8], [7], [5], [4], [3], [2], [1]];
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if (Array.isArray(parsed) && parsed.length > 0) {
@@ -230,8 +229,44 @@ function toSec(hhmm: string): number {
   return h * 3600 + m * 60;
 }
 
+type ThemeMode = 'light' | 'dark' | 'auto';
+
 export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber }) => {
   const cacheKey = `edusphere_display_cache_${monitorNumber}`;
+  const themeStorageKey = `edusphere_display_theme_${monitorNumber}`;
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem(themeStorageKey);
+      if (saved === 'light' || saved === 'dark' || saved === 'auto') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'auto';
+  });
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(themeStorageKey, themeMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [themeStorageKey, themeMode]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const resolvedTheme: 'light' | 'dark' =
+    themeMode === 'auto' ? (systemPrefersDark ? 'dark' : 'light') : themeMode;
   const [data, setData] = useState<DisplayPayload | null>(() => {
     try {
       const raw = localStorage.getItem(cacheKey);
@@ -246,7 +281,6 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   const [pageIdx, setPageIdx] = useState(0);
   const [manualSelectEpoch, setManualSelectEpoch] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [attendanceTick, setAttendanceTick] = useState(0);
   const [forceLiveHighlight, setForceLiveHighlight] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -301,10 +335,6 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       fetchDisplayData();
     });
 
-    socket.on('attendance:updated', () => {
-      setAttendanceTick(n => n + 1);
-    });
-
     const poll = setInterval(fetchDisplayData, 30000);
     return () => {
       clearInterval(poll);
@@ -338,7 +368,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       window.removeEventListener('resize', updateSizes);
       ro?.disconnect();
     };
-  }, [data?.announcements?.length]);
+  }, [Boolean(data)]);
 
   const lang: Lang = data?.defaultLanguage || 'ky';
   const shiftMode = data?.monitor?.shift_mode || 'auto';
@@ -404,9 +434,9 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   const safePageIdx = pageIdx >= totalPages ? 0 : pageIdx;
   const currentPage = gradePages[safePageIdx] || null;
   const visibleClasses = currentPage?.classes || [];
-  const intervalSec = Math.max(5, data?.monitor?.page_interval_sec || 10);
+  const intervalSec = Math.max(5, data?.monitor?.page_interval_sec || 8);
 
-  // Rotate grade groups every 10 seconds (configurable); resets timer on manual page selection
+  // Rotate grade groups every 8 seconds (configurable); resets timer on manual page selection
   useEffect(() => {
     setPageIdx(p => (p >= totalPages ? 0 : p));
     if (totalPages <= 1) return;
@@ -681,88 +711,171 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     }
   };
 
-  const priorityAnnouncements = (data?.announcements || []).filter(a => a.priority === 'high');
-  const normalAnnouncements = (data?.announcements || []).filter(a => a.priority !== 'high');
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Dynamic lesson / break duration progress percentage & break/start sub-states
+  const { progressPct, isBreakJustStarted, isPreLessonOneMinute, isLessonJustStarted } = useMemo(() => {
+    const nowSec = clock.secondsOfDay;
+    if (liveDayStatus.phase === 'in_lesson' && liveDayStatus.currentLessonStart && liveDayStatus.currentLessonEnd) {
+      const st = toSec(liveDayStatus.currentLessonStart);
+      const et = toSec(liveDayStatus.currentLessonEnd);
+      if (st >= 0 && et > st) {
+        const elapsed = nowSec - st;
+        return {
+          progressPct: Math.min(100, Math.max(0, Math.round((elapsed / (et - st)) * 100))),
+          isBreakJustStarted: false,
+          isPreLessonOneMinute: false,
+          isLessonJustStarted: elapsed >= 0 && elapsed <= 30
+        };
+      }
+    }
+    if (liveDayStatus.phase === 'break' && liveDayStatus.nextLessonStart) {
+      const nextSt = toSec(liveDayStatus.nextLessonStart);
+      let prevEnd = -1;
+      for (const e of data?.entries || []) {
+        const et = toSec(e.end_time);
+        if (et > 0 && et <= nowSec && et > prevEnd) prevEnd = et;
+      }
+      if (prevEnd < 0) {
+        for (const b of data?.bellSchedules || []) {
+          const et = toSec(b.end_time);
+          if (et > 0 && et <= nowSec && et > prevEnd) prevEnd = et;
+        }
+      }
+      const rem = nextSt - nowSec;
+      const preOneMin = rem > 0 && rem <= 60;
+      const justStarted = !preOneMin && prevEnd >= 0 && nowSec - prevEnd >= 0 && nowSec - prevEnd <= 60;
+      if (prevEnd >= 0 && nextSt > prevEnd) {
+        return {
+          progressPct: Math.min(100, Math.max(0, Math.round(((nowSec - prevEnd) / (nextSt - prevEnd)) * 100))),
+          isBreakJustStarted: justStarted,
+          isPreLessonOneMinute: preOneMin,
+          isLessonJustStarted: false
+        };
+      }
+      return {
+        progressPct: 0,
+        isBreakJustStarted: justStarted,
+        isPreLessonOneMinute: preOneMin,
+        isLessonJustStarted: false
+      };
+    }
+    return {
+      progressPct: 0,
+      isBreakJustStarted: false,
+      isPreLessonOneMinute: false,
+      isLessonJustStarted: false
+    };
+  }, [clock.secondsOfDay, liveDayStatus, data?.entries, data?.bellSchedules]);
 
   // Increase font sizes dynamically when fewer classes are displayed on the current grade-group page
+  // Scales cleanly across 1366x768, 1920x1080, 2560x1440 and 4K (20-28px subject names on TVs)
   const rowCount = visibleClasses.length;
   const isSpaciousPage = rowCount > 0 && rowCount <= 4;
   const isMediumPage = rowCount >= 5 && rowCount <= 6;
 
   const classColSizeCls = isSpaciousPage
-    ? 'text-sm xl:text-xl'
+    ? 'text-lg xl:text-2xl 2xl:text-3xl'
     : isMediumPage
-    ? 'text-xs xl:text-lg'
-    : 'text-xs xl:text-base';
+    ? 'text-base xl:text-xl 2xl:text-2xl'
+    : 'text-sm xl:text-lg 2xl:text-xl';
 
   const subjSizeCls =
     fontSize === 'lg'
       ? isSpaciousPage
-        ? 'text-sm xl:text-lg'
+        ? 'text-[17px] lg:text-[21px] xl:text-[24px] 2xl:text-[28px]'
         : isMediumPage
-        ? 'text-[13px] xl:text-base'
-        : 'text-xs xl:text-[15px]'
+        ? 'text-[15px] lg:text-[19px] xl:text-[21px] 2xl:text-[24px]'
+        : 'text-[13px] lg:text-[16px] xl:text-[18px] 2xl:text-[21px]'
       : fontSize === 'sm'
       ? isSpaciousPage
-        ? 'text-xs xl:text-sm'
-        : 'text-[11px] xl:text-xs'
+        ? 'text-[14px] lg:text-[17px] xl:text-[19px] 2xl:text-[22px]'
+        : 'text-[12px] lg:text-[14px] xl:text-[16px] 2xl:text-[18px]'
       : isSpaciousPage
-      ? 'text-[13px] xl:text-base'
+      ? 'text-[16px] lg:text-[20px] xl:text-[22px] 2xl:text-[26px]'
       : isMediumPage
-      ? 'text-xs xl:text-[15px]'
-      : 'text-[11px] xl:text-[13.5px]';
+      ? 'text-[14px] lg:text-[18px] xl:text-[20px] 2xl:text-[22px]'
+      : 'text-[13px] lg:text-[15px] xl:text-[17px] 2xl:text-[20px]';
 
   const metaLineCls = isSpaciousPage
-    ? 'text-[11px] xl:text-xs'
+    ? 'text-xs xl:text-sm 2xl:text-base'
     : isMediumPage
-    ? 'text-[10px] xl:text-xs'
-    : 'text-[9.5px] xl:text-[11px]';
+    ? 'text-[11px] xl:text-xs 2xl:text-sm'
+    : 'text-[10px] xl:text-xs';
 
   const statusBadgeCls =
     liveDayStatus.phase === 'in_lesson'
-      ? 'bg-[#14553E] border-[#4ADE80] text-[#86EFAC]'
+      ? 'bg-[var(--tv-cell-active-bg)] border-[var(--tv-cell-active-border)] text-[var(--tv-active-text)]'
       : liveDayStatus.phase === 'break'
-      ? 'bg-amber-500/20 border-amber-400/60 text-amber-200'
+      ? 'bg-[var(--tv-break-bg)] border-[var(--tv-break-border)] text-[var(--tv-break-text)]'
       : liveDayStatus.phase === 'holiday' || liveDayStatus.phase === 'weekend'
-      ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-      : 'bg-slate-700/60 border-slate-500/50 text-slate-200';
+      ? 'bg-[var(--tv-break-bg)] border-[var(--tv-break-border)] text-[var(--tv-break-text)]'
+      : 'bg-[var(--tv-pill-bg)] border-[var(--tv-pill-border)] text-[var(--tv-text-secondary)]';
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#060D1F] text-slate-100 select-none overflow-hidden">
-      {/* Top Smart TV Kiosk Header */}
-      <header className="flex items-center justify-between px-3 xl:px-5 py-2 bg-[#0B1633] border-b border-slate-800/90 shrink-0 gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 xl:w-9 xl:h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-bold text-sm xl:text-base text-white shrink-0">
+    <div
+      className={`h-screen w-screen flex flex-col p-2.5 xl:p-3.5 gap-2.5 xl:gap-3.5 bg-[var(--tv-bg)] text-[var(--tv-text-primary)] select-none overflow-hidden tv-transition ${
+        resolvedTheme === 'dark' ? 'tv-theme-dark' : 'tv-theme-light'
+      }`}
+    >
+      {/* Top Smart School Header */}
+      <header className="flex items-center justify-between px-4 xl:px-6 py-2.5 rounded-[20px] bg-[var(--tv-panel-bg)] border border-[var(--tv-panel-border)] [box-shadow:var(--tv-panel-shadow)] shrink-0 gap-4 tv-transition">
+        <div className="flex items-center gap-3 flex-1 min-w-0">
+          <div className="w-10 h-10 xl:w-12 xl:h-12 rounded-[14px] bg-[#3B82F6] flex items-center justify-center font-extrabold text-base xl:text-xl text-white shrink-0 shadow-sm">
             #{monitorNumber}
           </div>
-          <div className="min-w-0">
-            <h1 className="text-sm xl:text-lg font-bold tracking-tight text-white truncate leading-tight">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-base xl:text-2xl 2xl:text-3xl font-extrabold tracking-tight text-[var(--tv-text-primary)] truncate leading-tight">
               {data?.schoolName || 'Гафур Гулям атындагы жалпы орто билим берүү мектеби'}
             </h1>
-            <div className="flex items-center gap-2 text-[11px] xl:text-xs text-slate-300 mt-0.5 flex-wrap">
-              <span className="font-medium text-indigo-300 truncate max-w-[180px] xl:max-w-[260px]">
-                {data?.monitor?.name || `Монитор ${monitorNumber}`}
+            <div className="flex items-center gap-2 text-xs xl:text-sm text-[var(--tv-text-secondary)] mt-1 flex-wrap min-h-[28px]">
+              <span className="font-semibold text-[var(--tv-text-primary)] truncate max-w-[200px] xl:max-w-[280px]">
+                {data?.monitor?.name || `Монитор №${monitorNumber}`}
               </span>
               <span>•</span>
-              <span className="px-2 py-0.5 rounded bg-indigo-500/25 text-indigo-100 font-bold">
+              <span className="px-2.5 py-0.5 rounded-lg bg-[var(--tv-pill-bg)] border border-[var(--tv-pill-border)] text-[var(--tv-text-primary)] font-bold tv-transition">
                 {liveDayStatus.shiftLabel}
               </span>
 
-              {/* Live Status Badge: Сабак жүрүп жатат / Тыныгуу / Сабактар баштала элек / Бүгүнкү сабактар аяктады */}
-              <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border font-bold ${statusBadgeCls}`}>
+              {/* Live Status Badge: Сабак жүрүп жатат / ТАНАПИС / Сабактар баштала элек / Бүгүнкү сабактар аяктады */}
+              <span className={`inline-flex items-center gap-2 px-3 py-0.5 rounded-lg border font-extrabold tv-transition ${statusBadgeCls}`}>
                 {liveDayStatus.phase === 'in_lesson' && (
-                  <span className="w-2 h-2 rounded-full bg-[#4ADE80] shrink-0" />
+                  <span className="w-2 h-2 rounded-full bg-[#22C55E] shrink-0" />
                 )}
-                {liveDayStatus.label}
+                {liveDayStatus.phase === 'break' && (
+                  <span className="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0" />
+                )}
+                <span>
+                  {liveDayStatus.phase === 'break'
+                    ? 'ТАНАПИС'
+                    : isLessonJustStarted
+                    ? 'Сабак башталды'
+                    : liveDayStatus.label}
+                </span>
                 {liveDayStatus.phase === 'in_lesson' && liveDayStatus.currentLesson && (
-                  <span className="font-mono font-extrabold">
+                  <span className="font-mono">
                     • {liveDayStatus.currentLesson}-сабак ({liveDayStatus.currentLessonStart}–{liveDayStatus.currentLessonEnd})
+                  </span>
+                )}
+                {liveDayStatus.phase === 'break' && (
+                  <span>
+                    {isPreLessonOneMinute
+                      ? '• Сабактын башталышына 1 мүнөт калды • Сабакка кириңиздер'
+                      : isBreakJustStarted
+                      ? '• Танапис башталды'
+                      : liveDayStatus.nextLesson && liveDayStatus.nextLessonStart
+                      ? `• Кийинки: ${liveDayStatus.nextLesson}-сабак (${liveDayStatus.nextLessonStart})`
+                      : ''}
                   </span>
                 )}
               </span>
 
               <span>•</span>
-              <span className="font-semibold text-slate-200">
+              <span className="font-bold text-[var(--tv-text-primary)]">
                 {getDayName(lang, data?.dayOfWeek || clock.dayOfWeek || 1)}
               </span>
 
@@ -772,13 +885,13 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                   type="button"
                   onClick={() => setForceLiveHighlight(v => !v)}
                   title="Учурдагы саат боюнча өтүлүп жаткан сабакты түс менен белгилеп көрсөтүү"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded border text-[11px] font-bold transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
                     forceLiveHighlight
-                      ? 'bg-[#14553E] border-[#4ADE80] text-[#86EFAC]'
-                      : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/25'
+                      ? 'bg-[var(--tv-cell-active-bg)] border-[var(--tv-cell-active-border)] text-[var(--tv-active-text)]'
+                      : 'bg-[var(--tv-pill-bg)] border-[var(--tv-pill-border)] text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)]'
                   }`}
                 >
-                  <span className="w-2 h-2 rounded-full bg-[#4ADE80]" />
+                  <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
                   {forceLiveHighlight ? 'Дем алыш режими' : 'Сабакты түс менен көрүү'}
                 </button>
               )}
@@ -787,8 +900,8 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
               {currentPage && (
                 <>
                   <span>•</span>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-blue-500/25 border border-blue-400/40 text-blue-100 font-extrabold">
-                    <Layers className="w-3 h-3 text-blue-300" />
+                  <span className="inline-flex items-center justify-center gap-1.5 min-w-[126px] px-2.5 py-0.5 rounded-lg bg-[var(--tv-cell-next-bg)] border border-[var(--tv-cell-next-border)] text-[var(--tv-text-primary)] font-extrabold tv-transition">
+                    <Layers className="w-3.5 h-3.5 text-[#3B82F6] shrink-0" />
                     {currentPage.groupLabel}
                   </span>
                 </>
@@ -798,18 +911,18 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
               {gradePages.length > 0 && (
                 <>
                   <span>•</span>
-                  <div className="inline-flex items-center gap-1 bg-slate-900/90 border border-slate-700/80 rounded-lg px-1.5 py-0.5">
+                  <div className="inline-flex items-center gap-1 bg-[var(--tv-pill-bg)] border border-[var(--tv-pill-border)] rounded-lg px-1.5 py-0.5 tv-transition shrink-0">
                     {totalPages > 1 && (
                       <button
                         type="button"
                         onClick={() => selectPageManually(safePageIdx - 1)}
                         title="Мурунку бет"
-                        className="p-0.5 rounded hover:bg-slate-700 text-slate-300 cursor-pointer"
+                        className="p-0.5 rounded text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)] cursor-pointer"
                       >
                         <ChevronLeft className="w-3.5 h-3.5" />
                       </button>
                     )}
-                    <span className="px-1.5 font-mono font-bold text-slate-100">
+                    <span className="px-1.5 font-mono tabular-nums font-bold text-[var(--tv-text-primary)]">
                       {safePageIdx + 1} / {totalPages}
                     </span>
                     {totalPages > 1 &&
@@ -818,10 +931,10 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                           key={gp.groupKey}
                           type="button"
                           onClick={() => selectPageManually(idx)}
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold transition cursor-pointer ${
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-bold transition cursor-pointer ${
                             idx === safePageIdx
-                              ? 'bg-indigo-600 text-white'
-                              : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                              ? 'bg-[#3B82F6] text-white'
+                              : 'text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)]'
                           }`}
                         >
                           {gp.grades.join('–')}
@@ -833,7 +946,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                         type="button"
                         onClick={() => selectPageManually(safePageIdx + 1)}
                         title="Кийинки бет"
-                        className="p-0.5 rounded hover:bg-slate-700 text-slate-300 cursor-pointer"
+                        className="p-0.5 rounded text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)] cursor-pointer"
                       >
                         <ChevronRight className="w-3.5 h-3.5" />
                       </button>
@@ -845,95 +958,152 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
           </div>
         </div>
 
-        {/* Right: Live Countdown (Сабактын бүтүшүнө / Кийинки сабакка) + Bishkek Clock + Network Status */}
-        <div className="flex items-center gap-3 xl:gap-4 shrink-0">
+        {/* Right: Countdown Timer + Progress Bar + Digital Clock + Theme Switcher & Connection */}
+        <div className="flex items-center gap-3 xl:gap-5 shrink-0">
           {liveDayStatus.showCountdown && liveDayStatus.nextSeconds !== null && (
             <div
-              className={`flex items-center gap-2.5 px-3 py-1 rounded-xl border ${
+              className={`px-3.5 py-1.5 rounded-[14px] border min-w-[180px] xl:min-w-[230px] tv-transition ${
                 liveDayStatus.phase === 'in_lesson'
-                  ? 'bg-[#14553E]/80 border-[#4ADE80]'
+                  ? 'bg-[var(--tv-cell-active-bg)] border-[var(--tv-cell-active-border)]'
                   : liveDayStatus.phase === 'break'
-                  ? 'bg-amber-500/15 border-amber-400/60'
-                  : 'bg-slate-900/90 border-slate-700/80'
+                  ? 'bg-[var(--tv-break-bg)] border-[var(--tv-break-border)]'
+                  : 'bg-[var(--tv-pill-bg)] border-[var(--tv-pill-border)]'
               }`}
             >
-              <Clock
-                className={`w-4 h-4 shrink-0 ${
-                  liveDayStatus.phase === 'in_lesson'
-                    ? 'text-[#86EFAC]'
-                    : liveDayStatus.phase === 'break'
-                    ? 'text-amber-300'
-                    : 'text-sky-300'
-                }`}
-              />
-              <div className="text-right">
-                <div className="text-[10px] font-bold tracking-wide text-slate-200 leading-none">
-                  {liveDayStatus.countdownLabel || 'Сабактын бүтүшүнө'}
-                  {liveDayStatus.nextLessonStart && liveDayStatus.phase !== 'in_lesson' && (
-                    <span className="ml-1 font-mono text-amber-200">({liveDayStatus.nextLessonStart})</span>
-                  )}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <Clock
+                    className={`w-4 h-4 shrink-0 ${
+                      liveDayStatus.phase === 'in_lesson'
+                        ? 'text-[#22C55E]'
+                        : liveDayStatus.phase === 'break'
+                        ? 'text-[#F59E0B]'
+                        : 'text-[#3B82F6]'
+                    }`}
+                  />
+                  <span className="text-[11px] xl:text-xs font-bold text-[var(--tv-text-primary)] leading-none">
+                    {liveDayStatus.phase === 'break'
+                      ? isPreLessonOneMinute
+                        ? 'Сабакка кириңиздер'
+                        : isBreakJustStarted
+                        ? 'Танапис башталды'
+                        : `ТАНАПИС • ${liveDayStatus.nextLessonStart || ''}`
+                      : isLessonJustStarted
+                      ? 'Сабак башталды'
+                      : liveDayStatus.countdownLabel || 'Сабактын бүтүшүнө'}
+                  </span>
                 </div>
                 <div
-                  className={`text-base xl:text-xl font-mono font-extrabold leading-tight ${
+                  className={`text-xl xl:text-3xl font-mono tabular-nums font-extrabold leading-none ${
                     liveDayStatus.phase === 'in_lesson'
-                      ? 'text-[#86EFAC]'
+                      ? 'text-[var(--tv-active-meta)]'
                       : liveDayStatus.phase === 'break'
-                      ? 'text-amber-300'
-                      : 'text-sky-300'
+                      ? 'text-[var(--tv-break-text)]'
+                      : 'text-[#3B82F6]'
                   }`}
                 >
                   {formatCountdown(liveDayStatus.nextSeconds)}
                 </div>
               </div>
+              {/* Dynamic Lesson / Break Duration Progress Bar */}
+              <div className="w-full h-1.5 rounded-full bg-[var(--tv-progress-track)] mt-1.5 overflow-hidden tv-transition">
+                <div
+                  className={`h-full rounded-full transition-all duration-700 ${
+                    liveDayStatus.phase === 'in_lesson'
+                      ? 'bg-[#22C55E]'
+                      : liveDayStatus.phase === 'break'
+                      ? 'bg-[#F59E0B]'
+                      : 'bg-[#3B82F6]'
+                  }`}
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
             </div>
           )}
 
-          <div className="text-right">
-            <div className="text-xl xl:text-3xl font-mono font-extrabold text-white tracking-wider leading-none">
+          <div className="text-right shrink-0">
+            <div className="text-2xl xl:text-4xl 2xl:text-5xl font-mono tabular-nums font-extrabold text-[var(--tv-text-primary)] tracking-wider leading-none">
               {clock.timeStr}
             </div>
-            <div className="text-[10px] xl:text-xs text-slate-400 font-mono mt-0.5">{clock.dateStr}</div>
+            <div className="text-xs xl:text-sm text-[var(--tv-text-secondary)] font-mono mt-1">{clock.dateStr}</div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] xl:text-[11px] font-medium ${
-                connected ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'
-              }`}
-            >
-              {connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              {connected ? t(lang, 'liveMode') : t(lang, 'cachedMode')}
-            </span>
+          <div className="flex flex-col items-end gap-1.5">
+            <div className="flex items-center gap-1.5">
+              {/* Theme Mode Switcher: Light / Dark / Auto (persisted per monitor) */}
+              <div
+                className="inline-flex items-center rounded-lg bg-[var(--tv-pill-bg)] border border-[var(--tv-pill-border)] p-0.5 tv-transition"
+                role="group"
+                aria-label="Тема режими"
+              >
+                <button
+                  type="button"
+                  onClick={() => setThemeMode('light')}
+                  title="Күндүзгү режим (Light Mode)"
+                  className={`px-1.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer tv-transition ${
+                    themeMode === 'light'
+                      ? 'bg-[var(--tv-panel-bg)] text-[#F59E0B] shadow-sm'
+                      : 'text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)]'
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThemeMode('dark')}
+                  title="Түнкү режим (Dark Mode)"
+                  className={`px-1.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer tv-transition ${
+                    themeMode === 'dark'
+                      ? 'bg-[var(--tv-panel-bg)] text-[#3B82F6] shadow-sm'
+                      : 'text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)]'
+                  }`}
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setThemeMode('auto')}
+                  title="Автоматтык режим (Система)"
+                  className={`px-2 py-1 rounded-md text-[10px] xl:text-[11px] font-bold flex items-center gap-1 cursor-pointer tv-transition ${
+                    themeMode === 'auto'
+                      ? 'bg-[var(--tv-panel-bg)] text-[var(--tv-text-primary)] shadow-sm'
+                      : 'text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)]'
+                  }`}
+                >
+                  <Monitor className="w-3 h-3" />
+                  <span>Авто</span>
+                </button>
+              </div>
+
+              <span
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] xl:text-xs font-bold border tv-transition ${
+                  connected
+                    ? 'bg-[var(--tv-cell-active-bg)] border-[var(--tv-cell-active-border)] text-[var(--tv-active-text)]'
+                    : 'bg-[var(--tv-break-bg)] border-[var(--tv-break-border)] text-[var(--tv-break-text)]'
+                }`}
+              >
+                {connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+                {connected ? t(lang, 'liveMode') : t(lang, 'cachedMode')}
+              </span>
+            </div>
+
             <button
               onClick={toggleFullscreen}
               title={t(lang, 'fullscreen')}
-              className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              className="px-2.5 py-1 rounded-lg bg-[var(--tv-pill-bg)] border border-[var(--tv-pill-border)] text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)] text-[11px] flex items-center gap-1 cursor-pointer tv-transition"
             >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span className="hidden xl:inline">{isFullscreen ? 'Чыгуу' : 'Толук экран'}</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Priority Announcement Banner */}
-      {priorityAnnouncements.length > 0 && (
-        <div className="px-3 xl:px-5 py-1 bg-amber-500/20 border-b border-amber-400/50 flex items-center gap-2 shrink-0">
-          <Megaphone className="w-4 h-4 text-amber-300 shrink-0" />
-          <div className="text-xs xl:text-sm font-semibold text-amber-100 truncate">
-            <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-bold text-[10px] mr-2">
-              {t(lang, 'priorityHigh')}
-            </span>
-            {priorityAnnouncements[0].title}: {priorityAnnouncements[0].message}
-          </div>
-        </div>
-      )}
-
-      {/* Main Split Layout — 80% Daily 6-Lesson Timetable + 20% Persistent Teacher QR Attendance Panel */}
-      <main className="flex-1 min-h-0 p-1.5 xl:p-2.5 overflow-hidden grid grid-cols-[minmax(0,4fr)_minmax(0,1fr)] gap-1.5 xl:gap-2.5">
-        <div className="min-w-0 min-h-0 rounded-xl border border-slate-800 bg-[#0A1329] overflow-hidden flex flex-col">
+      <main className="flex-1 min-h-0 overflow-hidden grid grid-cols-1">
+        <div className="min-w-0 min-h-0 rounded-[20px] border border-[var(--tv-panel-border)] bg-[var(--tv-panel-bg)] [box-shadow:var(--tv-panel-shadow)] p-2.5 xl:p-3 overflow-hidden flex flex-col gap-2 tv-transition">
           {/* Table Header: Класс | 1-сабак | 2-сабак | 3-сабак | 4-сабак | 5-сабак | 6-сабак */}
-          <div className="grid grid-cols-[84px_repeat(6,minmax(0,1fr))] xl:grid-cols-[106px_repeat(6,minmax(0,1fr))] bg-[#101D3D] border-b border-slate-700/80 shrink-0">
-            <div className="px-1.5 py-1.5 xl:py-2 text-center font-bold text-xs xl:text-sm text-slate-200 border-r border-slate-800 flex items-center justify-center">
+          <div className="grid grid-cols-[88px_repeat(6,minmax(0,1fr))] xl:grid-cols-[118px_repeat(6,minmax(0,1fr))] gap-2 shrink-0">
+            <div className="rounded-[14px] px-2 py-2 text-center font-extrabold text-sm xl:text-base text-[var(--tv-text-primary)] bg-[var(--tv-pill-bg)] flex items-center justify-center tv-transition">
               {t(lang, 'classCol')}
             </div>
             {SIX_LESSONS.map(lessonNum => {
@@ -941,16 +1111,18 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
               return (
                 <div
                   key={lessonNum}
-                  className={`px-1.5 py-1.5 xl:py-2 text-center border-r last:border-r-0 border-slate-800 ${
-                    colAllActive ? 'bg-[#14553E] ring-1 ring-inset ring-[#4ADE80]' : ''
+                  className={`rounded-[14px] px-2 py-2 text-center tv-transition ${
+                    colAllActive
+                      ? 'bg-[var(--tv-cell-active-bg)] ring-1 ring-inset ring-[var(--tv-cell-active-border)]'
+                      : 'bg-[var(--tv-pill-bg)]'
                   }`}
                 >
                   <div
-                    className={`text-xs xl:text-sm font-bold flex items-center justify-center gap-1.5 ${
-                      colAllActive ? 'text-[#86EFAC]' : 'text-white'
+                    className={`text-sm xl:text-base font-extrabold flex items-center justify-center gap-1.5 ${
+                      colAllActive ? 'text-[var(--tv-active-text)]' : 'text-[var(--tv-text-primary)]'
                     }`}
                   >
-                    {colAllActive && <span className="w-2 h-2 rounded-full bg-[#4ADE80] shrink-0" />}
+                    {colAllActive && <span className="w-2 h-2 rounded-full bg-[#22C55E] shrink-0" />}
                     <span>
                       {lessonNum}-{t(lang, 'lesson')}
                     </span>
@@ -960,16 +1132,16 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
             })}
           </div>
 
-          {/* Class Rows — Per-class independent lesson status highlighting & 3-line cells */}
+          {/* Class Rows — Per-class independent lesson status highlighting & adaptive TV typography */}
           <div ref={tableBodyRef} className="flex-1 min-h-0 overflow-hidden flex flex-col">
             {visibleClasses.length === 0 ? (
-              <div className="flex-1 flex items-center justify-center text-slate-400 text-sm">
+              <div className="flex-1 flex items-center justify-center text-[var(--tv-text-secondary)] text-base">
                 Бул смена үчүн бекитилген жадыбал маалыматтары жок
               </div>
             ) : (
               <div
                 key={currentPage?.groupKey || 'page'}
-                className="flex-1 min-h-0 grid divide-y divide-slate-800/80 transition-opacity duration-200"
+                className="flex-1 min-h-0 grid gap-2 animate-page-fade"
                 style={{ gridTemplateRows: `repeat(${visibleClasses.length}, minmax(0, 1fr))` }}
               >
                 {visibleClasses.map(cls => {
@@ -997,10 +1169,10 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                   return (
                     <div
                       key={cls.id}
-                      className="grid grid-cols-[84px_repeat(6,minmax(0,1fr))] xl:grid-cols-[106px_repeat(6,minmax(0,1fr))] min-h-0 overflow-hidden"
+                      className="grid grid-cols-[88px_repeat(6,minmax(0,1fr))] xl:grid-cols-[118px_repeat(6,minmax(0,1fr))] gap-2 min-h-0 overflow-hidden"
                     >
                       <div
-                        className={`px-1.5 flex items-center justify-center text-center font-extrabold text-indigo-200 bg-[#0D1834] border-r border-slate-800 leading-tight break-words ${classColSizeCls}`}
+                        className={`rounded-[14px] px-2 flex items-center justify-center text-center font-extrabold text-[var(--tv-text-primary)] bg-[var(--tv-class-bg)] [box-shadow:var(--tv-cell-shadow)] leading-tight break-words tv-transition ${classColSizeCls}`}
                       >
                         {cls.name}
                       </div>
@@ -1038,22 +1210,21 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                           hasTime &&
                           lessonNum === nextUpcomingLessonNum;
 
-                        // Color scheme using inset rings so cell dimensions NEVER change when status changes
-                        let cellClass = 'bg-transparent';
+                        // Color scheme using CSS variables + inset rings so cell dimensions NEVER change
+                        let cellClass = 'bg-[var(--tv-cell-bg)]';
                         if (entry && entry.subject_name) {
                           if (entry.status === 'cancelled') {
-                            cellClass = 'bg-rose-500/20 ring-1 ring-inset ring-rose-500/50';
+                            cellClass = 'bg-[var(--tv-cell-cancel-bg)] ring-1 ring-inset ring-[var(--tv-cell-cancel-border)]';
                           } else if (isActive) {
-                            cellClass = 'bg-[#14553E] ring-2 ring-inset ring-[#4ADE80]';
+                            cellClass = 'bg-[var(--tv-cell-active-bg)] ring-2 ring-inset ring-[var(--tv-cell-active-border)]';
                           } else if (entry.status === 'substitution') {
-                            cellClass = 'bg-amber-500/20 ring-1 ring-inset ring-amber-400/50';
+                            cellClass = 'bg-[var(--tv-cell-sub-bg)] ring-1 ring-inset ring-[var(--tv-cell-sub-border)]';
                           } else if (isCompleted) {
-                            cellClass = 'bg-slate-800/45 opacity-70';
+                            cellClass = 'bg-[var(--tv-cell-completed-bg)]';
                           } else if (isNextUpcoming) {
-                            cellClass = 'bg-blue-500/15 ring-1 ring-inset ring-blue-400/35';
+                            cellClass = 'bg-[var(--tv-cell-next-bg)] ring-1 ring-inset ring-[var(--tv-cell-next-border)]';
                           } else {
-                            // Future lessons (and unhighlighted mode): existing dark background
-                            cellClass = 'bg-transparent';
+                            cellClass = 'bg-[var(--tv-cell-bg)]';
                           }
                         }
 
@@ -1064,25 +1235,23 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                         return (
                           <div
                             key={lessonNum}
-                            className={`px-2 py-1 border-r last:border-r-0 border-slate-800/70 flex flex-col justify-center gap-0.5 min-w-0 min-h-0 overflow-hidden ${cellClass}`}
+                            className={`rounded-[14px] px-2.5 py-1.5 flex flex-col justify-center gap-0.5 min-w-0 min-h-0 overflow-hidden [box-shadow:var(--tv-cell-shadow)] tv-transition ${cellClass}`}
                           >
                             {entry && fullSubject ? (
                               <>
-                                {/* Line 1: Full Subject Name + Small Active Lesson Indicator */}
-                                <div className="flex items-start justify-between gap-1 min-w-0">
+                                {/* Line 1: Full Subject Name + Status Indicator */}
+                                <div className="flex items-start justify-between gap-1.5 min-w-0">
                                   <div
                                     className={`font-bold whitespace-normal break-words leading-[1.15] ${subjSizeCls} ${
                                       entry.status === 'cancelled'
-                                        ? 'line-through text-rose-200'
+                                        ? 'line-through text-rose-500'
                                         : isActive
-                                        ? 'text-[#86EFAC]'
+                                        ? 'text-[var(--tv-active-text)]'
                                         : entry.status === 'substitution'
-                                        ? 'text-amber-200'
+                                        ? 'text-amber-600'
                                         : isCompleted
-                                        ? 'text-slate-400'
-                                        : isNextUpcoming
-                                        ? 'text-sky-100'
-                                        : 'text-white'
+                                        ? 'text-[var(--tv-text-secondary)]'
+                                        : 'text-[var(--tv-text-primary)]'
                                     }`}
                                   >
                                     {fullSubject}
@@ -1090,10 +1259,18 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                   {isActive && (
                                     <span
                                       title="Сабак жүрүп жатат"
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0D3B2A] border border-[#4ADE80]/70 text-[#86EFAC] text-[9px] xl:text-[10px] font-extrabold shrink-0 leading-none"
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--tv-active-badge-bg)] text-[var(--tv-active-badge-text)] text-[9px] xl:text-[10px] font-extrabold shrink-0 leading-none"
                                     >
-                                      <span className="w-1.5 h-1.5 rounded-full bg-[#4ADE80]" />
+                                      <span className="w-1.5 h-1.5 rounded-full bg-current" />
                                       Азыр
+                                    </span>
+                                  )}
+                                  {!isActive && isNextUpcoming && (
+                                    <span
+                                      title="Кийинки сабак"
+                                      className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--tv-next-badge-bg)] text-[var(--tv-next-badge-text)] text-[9px] xl:text-[10px] font-bold shrink-0 leading-none"
+                                    >
+                                      Кийинки
                                     </span>
                                   )}
                                 </div>
@@ -1103,10 +1280,8 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                   <div
                                     className={`font-mono leading-tight ${metaLineCls} ${
                                       isActive
-                                        ? 'text-[#86EFAC] font-bold'
-                                        : isCompleted
-                                        ? 'text-slate-500'
-                                        : 'text-indigo-200/80'
+                                        ? 'text-[var(--tv-active-meta)] font-semibold'
+                                        : 'text-[var(--tv-text-secondary)]'
                                     }`}
                                   >
                                     {startTime}
@@ -1120,10 +1295,8 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                     <div
                                       className={`leading-tight whitespace-normal break-words ${metaLineCls} ${
                                         isActive
-                                          ? 'text-[#86EFAC]/95 font-medium'
-                                          : isCompleted
-                                          ? 'text-slate-500'
-                                          : 'text-slate-300'
+                                          ? 'text-[var(--tv-active-meta)] font-medium'
+                                          : 'text-[var(--tv-text-secondary)]'
                                       }`}
                                     >
                                       {groups
@@ -1132,7 +1305,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                         .join(' • ')}
                                     </div>
                                   ) : (
-                                    <div className={`text-slate-300/80 leading-tight ${metaLineCls}`}>
+                                    <div className={`text-[var(--tv-text-secondary)] leading-tight ${metaLineCls}`}>
                                       {groups
                                         .map(g => (g.group_number ? `${g.group_number}-топ` : ''))
                                         .filter(Boolean)
@@ -1144,16 +1317,14 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                     <div
                                       className={`leading-tight whitespace-normal break-words ${metaLineCls} ${
                                         isActive
-                                          ? 'text-[#86EFAC]/95 font-medium'
-                                          : isCompleted
-                                          ? 'text-slate-500'
-                                          : 'text-slate-300/95'
+                                          ? 'text-[var(--tv-active-meta)] font-medium'
+                                          : 'text-[var(--tv-text-secondary)]'
                                       }`}
                                     >
                                       {entry.status === 'cancelled' ? (
-                                        <span className="text-rose-300 font-semibold">{t(lang, 'cancelled')}</span>
+                                        <span className="text-rose-500 font-semibold">{t(lang, 'cancelled')}</span>
                                       ) : entry.status === 'substitution' ? (
-                                        <span className="text-amber-300 font-medium">
+                                        <span className="text-amber-600 font-medium">
                                           ↻ {entry.sub_teacher_short || entry.teacher_short}
                                         </span>
                                       ) : (
@@ -1164,7 +1335,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                                 )}
                               </>
                             ) : (
-                              <span className="text-xs text-slate-600 text-center">—</span>
+                              <span className="text-xs text-[var(--tv-text-secondary)]/50 text-center">—</span>
                             )}
                           </div>
                         );
@@ -1177,25 +1348,8 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
           </div>
         </div>
 
-        {/* 20% Persistent Teacher QR Attendance Panel (never resets countdown when pages rotate or lesson status updates) */}
-        <QrAttendancePanel
-          monitorNumber={monitorNumber}
-          connected={connected}
-          clockOffsetMs={clockOffsetMs}
-          refreshTick={attendanceTick}
-        />
       </main>
 
-      {/* Bottom Normal Announcement Footer */}
-      {normalAnnouncements.length > 0 && (
-        <footer className="px-3 xl:px-5 py-1 bg-[#0B1633] border-t border-slate-800 flex items-center gap-2 shrink-0">
-          <Megaphone className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-          <div className="text-xs text-slate-200 truncate">
-            <span className="font-semibold text-indigo-300 mr-2">{normalAnnouncements[0].title}:</span>
-            {normalAnnouncements[0].message}
-          </div>
-        </footer>
-      )}
     </div>
   );
 };

@@ -576,6 +576,39 @@ const MIGRATIONS: Array<{ version: number; name: string; sql: string }> = [
         PRIMARY KEY (document_id, version)
       );
     `
+  },
+  {
+    version: 9,
+    name: 'scheduled_bell_audio_receipts',
+    sql: `
+      CREATE TABLE bell_history_v9 (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        exec_key TEXT UNIQUE,
+        shift INTEGER NOT NULL,
+        lesson_number INTEGER NOT NULL,
+        bell_type TEXT NOT NULL CHECK(bell_type IN ('start', 'end', 'manual', 'test', 'announcement')),
+        scheduled_time TEXT NOT NULL,
+        executed_at TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('sent', 'played', 'skipped', 'stopped', 'error')),
+        zones_json TEXT NOT NULL DEFAULT '[]',
+        audio_file_id INTEGER REFERENCES audio_files(id) ON DELETE SET NULL,
+        triggered_by TEXT NOT NULL DEFAULT 'scheduler',
+        target_devices_json TEXT NOT NULL DEFAULT '[]'
+      );
+      INSERT INTO bell_history_v9 (id, exec_key, shift, lesson_number, bell_type, scheduled_time, executed_at, status, zones_json, audio_file_id, triggered_by)
+        SELECT id, exec_key, shift, lesson_number, bell_type, scheduled_time, executed_at, status, zones_json, audio_file_id, triggered_by FROM bell_history;
+      DROP TABLE bell_history;
+      ALTER TABLE bell_history_v9 RENAME TO bell_history;
+    `
+  },
+  {
+    version: 10,
+    name: 'grade_pages_individual_8s_rotation',
+    sql: `
+      UPDATE monitors SET display_mode = 'all', grade_min = 1, grade_max = 11, page_interval_sec = 8, classes_per_page = 12, grade_groups_json = '[[11,10],[9],[8],[7],[5],[4],[3],[2],[1]]' WHERE monitor_number = 1;
+      UPDATE monitors SET display_mode = 'grades', grade_min = 1, grade_max = 5, page_interval_sec = 8, classes_per_page = 12, grade_groups_json = '[[5],[4],[3],[2],[1]]' WHERE monitor_number = 2;
+      UPDATE monitors SET display_mode = 'grades', grade_min = 5, grade_max = 11, page_interval_sec = 8, classes_per_page = 12, grade_groups_json = '[[11,10],[9],[8],[7],[5]]' WHERE monitor_number = 3;
+    `
   }
 ];
 

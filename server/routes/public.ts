@@ -7,7 +7,6 @@ import {
   getBellSchedulesWithFiles,
   normalizeSwitchTime
 } from '../scheduleHelper.js';
-import { getPublicAttendanceSummary, issueDisplayQrToken } from '../attendanceService.js';
 import { getBishkekNow } from '../timeUtils.js';
 
 export function createPublicRouter(db: CompatDatabase): Router {
@@ -54,39 +53,6 @@ export function createPublicRouter(db: CompatDatabase): Router {
     }
 
     res.json(payload);
-  });
-
-  // Dynamic 60-second Teacher Attendance QR endpoint for Smart TV display (NO teacher PII!)
-  router.get('/display/:monitorNumber/qr', async (req, res) => {
-    const monitorNumber = Number(req.params.monitorNumber);
-    if (!Number.isInteger(monitorNumber) || monitorNumber < 1) {
-      res.status(400).json({ error: 'Invalid monitor number' });
-      return;
-    }
-
-    const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim() || req.protocol || 'http';
-    const host = (req.headers['x-forwarded-host'] as string)?.split(',')[0]?.trim() || req.get('host') || 'localhost:3000';
-    const origin = `${proto}://${host}`;
-
-    try {
-      const qr = await issueDisplayQrToken(db, monitorNumber, origin);
-      res.json(qr);
-    } catch (err: unknown) {
-      res.status(500).json({ error: (err as Error).message });
-    }
-  });
-
-  // Aggregate teacher attendance summary only (no individual names/PII)
-  router.get('/display/:monitorNumber/attendance-summary', (req, res) => {
-    const monitorNumber = Number(req.params.monitorNumber);
-    if (!Number.isInteger(monitorNumber) || monitorNumber < 1) {
-      res.status(400).json({ error: 'Invalid monitor number' });
-      return;
-    }
-    res.json({
-      serverEpochMs: Date.now(),
-      summary: getPublicAttendanceSummary(db)
-    });
   });
 
   // Read-only public audio client endpoint for /audio/1, /audio/2

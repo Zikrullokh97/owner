@@ -72,6 +72,36 @@ export const AudioClientPage: React.FC<{ deviceNumber: number }> = ({ deviceNumb
   const blobCacheRef = useRef<Map<string, string>>(new Map());
   const playedKeysRef = useRef<Set<string>>(new Set());
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const liveQueueRef = useRef<string[]>([]);
+  const livePlayingRef = useRef<boolean>(false);
+
+  const playNextLiveChunk = async () => {
+    if (livePlayingRef.current || liveQueueRef.current.length === 0) return;
+    const nextUrl = liveQueueRef.current.shift();
+    if (!nextUrl) return;
+    livePlayingRef.current = true;
+    const audio = audioElRef.current || new Audio();
+    audioElRef.current = audio;
+    audio.src = nextUrl;
+    audio.volume = Math.max(0, Math.min(1, (syncData?.device?.volume ?? 90) / 100));
+    setIsPlaying(true);
+    audio.onended = () => {
+      URL.revokeObjectURL(nextUrl);
+      livePlayingRef.current = false;
+      if (liveQueueRef.current.length > 0) {
+        playNextLiveChunk();
+      } else {
+        setIsPlaying(false);
+      }
+    };
+    try {
+      await audio.play();
+    } catch {
+      URL.revokeObjectURL(nextUrl);
+      livePlayingRef.current = false;
+      setIsPlaying(false);
+    }
+  };
 
   const addLog = (msg: string) => {
     const time = getBishkekClientClock(clockOffsetMs).timeStr;
@@ -123,6 +153,11 @@ export const AudioClientPage: React.FC<{ deviceNumber: number }> = ({ deviceNumb
       window.clearTimeout(stopTimerRef.current);
       stopTimerRef.current = null;
     }
+    while (liveQueueRef.current.length > 0) {
+      const u = liveQueueRef.current.shift();
+      if (u) URL.revokeObjectURL(u);
+    }
+    livePlayingRef.current = false;
     if (audioElRef.current) {
       audioElRef.current.pause();
       audioElRef.current.currentTime = 0;
@@ -218,6 +253,26 @@ export const AudioClientPage: React.FC<{ deviceNumber: number }> = ({ deviceNumb
     socket.on('bell:stop', () => {
       stopPlayback();
       addLog('АВАРИЯЛЫК ТОКТОТУУ алынды!');
+    });
+
+    socket.on('audio:live_chunk', (payload: { audioBase64?: string; mimeType?: string }) => {
+      if (!payload?.audioBase64) return;
+      try {
+        const bin = atob(payload.audioBase64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const blob = new Blob([bytes], { type: payload.mimeType || 'audio/wav' });
+        const url = URL.createObjectURL(blob);
+        liveQueueRef.current.push(url);
+        playNextLiveChunk();
+      } catch {
+        // ignore malformed chunk
+      }
+    });
+
+    socket.on('audio:live_stop', () => {
+      stopPlayback();
+      addLog('Түз микрофон эфири токтотулду');
     });
 
     const hb = setInterval(() => {

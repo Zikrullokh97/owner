@@ -1,29 +1,19 @@
 import React from 'react';
-import { DocumentsPage } from './pages/DocumentsPage';
 import { AdminPage } from './pages/AdminPage';
 import { DisplayPage } from './pages/DisplayPage';
 import { AudioClientPage } from './pages/AudioClientPage';
-import { AttendPage } from './pages/AttendPage';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GlobalBellPlayer } from './components/GlobalBellPlayer';
 
 export function App() {
   const path = window.location.pathname;
-
-  if (path === '/documents' || path === '/documents/') return <ErrorBoundary><DocumentsPage /></ErrorBoundary>;
-
-  if (path === '/attend' || path.startsWith('/attend/')) {
-    return (
-      <ErrorBoundary>
-        <AttendPage />
-      </ErrorBoundary>
-    );
-  }
 
   const displayMatch = path.match(/^\/display\/(\d+)/);
   if (displayMatch) {
     return (
       <ErrorBoundary>
         <DisplayPage monitorNumber={Number(displayMatch[1])} />
+        <GlobalBellPlayer deviceKey={`display_${Number(displayMatch[1])}`} />
       </ErrorBoundary>
     );
   }
@@ -40,6 +30,7 @@ export function App() {
   return (
     <ErrorBoundary>
       <AdminPage />
+      <GlobalBellPlayer deviceKey="admin" />
     </ErrorBoundary>
   );
 }

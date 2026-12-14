@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Upload, FileSpreadsheet, Plus, Trash2, AlertCircle } from 'lucide-react';
+import { Download, Upload, FileSpreadsheet, Plus, Trash2, AlertCircle, Pencil } from 'lucide-react';
 import { apiFetch, getToken } from '../../api';
 import { getDayName, t, type Lang } from '../../i18n';
 
@@ -65,6 +65,18 @@ export const TimetableTab: React.FC<{
   const [newSubject, setNewSubject] = useState({ name: '', short_name: '', color: '#3B82F6' });
   const [newTeacher, setNewTeacher] = useState({ full_name: '', short_name: '', phone: '' });
   const [newRoom, setNewRoom] = useState({ name: '', building: 'Башкы корпус', floor: 1, capacity: 30 });
+
+  // Edit entity modal & feedback banner
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [editingClass, setEditingClass] = useState<ClassItem | null>(null);
+  const [editingSubject, setEditingSubject] = useState<SubjectItem | null>(null);
+  const [editingTeacher, setEditingTeacher] = useState<TeacherItem | null>(null);
+  const [editingRoom, setEditingRoom] = useState<RoomItem | null>(null);
+
+  const showFeedback = (type: 'ok' | 'err', text: string) => {
+    setFeedback({ type, text });
+    setTimeout(() => setFeedback(null), 4000);
+  };
 
   const loadMetadata = async () => {
     const [c, s, tr, r] = await Promise.all([
@@ -231,6 +243,18 @@ export const TimetableTab: React.FC<{
         <div className="p-3 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-sm font-medium">{importMsg}</div>
       )}
 
+      {feedback && (
+        <div
+          className={`p-3 rounded-xl border text-sm font-semibold ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+              : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
       {subTab === 'grid' && (
         <div className={`p-5 rounded-2xl border ${card} space-y-4`}>
           {/* Shift & Day Selectors */}
@@ -372,32 +396,54 @@ export const TimetableTab: React.FC<{
             />
             <button
               onClick={async () => {
-                if (!newClass.name) return;
-                await apiFetch('/api/admin/classes', { method: 'POST', body: JSON.stringify(newClass) });
-                setNewClass({ name: '', grade: 1, shift: 1, student_count: 28 });
-                loadMetadata();
+                if (!newClass.name.trim()) {
+                  showFeedback('err', 'Класстын аталышын жазыңыз (мис: 9В)');
+                  return;
+                }
+                try {
+                  await apiFetch('/api/admin/classes', { method: 'POST', body: JSON.stringify(newClass) });
+                  setNewClass({ name: '', grade: 1, shift: 1, student_count: 28 });
+                  await loadMetadata();
+                  showFeedback('ok', 'Класс ийгиликтүү кошулду!');
+                } catch (err) {
+                  showFeedback('err', `Ката: ${(err as Error).message}`);
+                }
               }}
-              className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" /> {t(lang, 'add')}
             </button>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
             {classes.map(c => (
-              <div key={c.id} className="p-3 rounded-xl border border-slate-700/20 flex items-center justify-between">
-                <div>
-                  <div className="font-bold">{c.name}</div>
+              <div key={c.id} className="p-3 rounded-xl border border-slate-700/20 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold truncate">{c.name}</div>
                   <div className="text-xs opacity-60">{c.shift}-смена • {c.student_count} ок.</div>
                 </div>
-                <button
-                  onClick={async () => {
-                    await apiFetch(`/api/admin/classes/${c.id}`, { method: 'DELETE' });
-                    loadMetadata();
-                  }}
-                  className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => setEditingClass({ ...c })}
+                    title="Өзгөртүү"
+                    className="text-indigo-500 hover:bg-indigo-500/10 p-1.5 rounded-lg cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await apiFetch(`/api/admin/classes/${c.id}`, { method: 'DELETE' });
+                        await loadMetadata();
+                        showFeedback('ok', `${c.name} өчүрүлдү`);
+                      } catch (err) {
+                        showFeedback('err', `Ката: ${(err as Error).message}`);
+                      }
+                    }}
+                    className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -428,35 +474,57 @@ export const TimetableTab: React.FC<{
             />
             <button
               onClick={async () => {
-                if (!newSubject.name) return;
-                await apiFetch('/api/admin/subjects', { method: 'POST', body: JSON.stringify(newSubject) });
-                setNewSubject({ name: '', short_name: '', color: '#3B82F6' });
-                loadMetadata();
+                if (!newSubject.name.trim()) {
+                  showFeedback('err', 'Предметтин аталышын жазыңыз');
+                  return;
+                }
+                try {
+                  await apiFetch('/api/admin/subjects', { method: 'POST', body: JSON.stringify(newSubject) });
+                  setNewSubject({ name: '', short_name: '', color: '#3B82F6' });
+                  await loadMetadata();
+                  showFeedback('ok', 'Предмет ийгиликтүү кошулду!');
+                } catch (err) {
+                  showFeedback('err', `Ката: ${(err as Error).message}`);
+                }
               }}
-              className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" /> {t(lang, 'add')}
             </button>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
             {subjects.map(s => (
-              <div key={s.id} className="p-3 rounded-xl border border-slate-700/20 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="w-3 h-3 rounded-full" style={{ background: s.color }} />
-                  <div>
-                    <div className="font-semibold text-sm">{s.name}</div>
-                    <div className="text-xs opacity-60">{s.short_name}</div>
+              <div key={s.id} className="p-3 rounded-xl border border-slate-700/20 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-3 h-3 rounded-full shrink-0" style={{ background: s.color }} />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm truncate">{s.name}</div>
+                    <div className="text-xs opacity-60 truncate">{s.short_name}</div>
                   </div>
                 </div>
-                <button
-                  onClick={async () => {
-                    await apiFetch(`/api/admin/subjects/${s.id}`, { method: 'DELETE' });
-                    loadMetadata();
-                  }}
-                  className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => setEditingSubject({ ...s })}
+                    title="Өзгөртүү"
+                    className="text-indigo-500 hover:bg-indigo-500/10 p-1.5 rounded-lg cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await apiFetch(`/api/admin/subjects/${s.id}`, { method: 'DELETE' });
+                        await loadMetadata();
+                        showFeedback('ok', `${s.name} өчүрүлдү`);
+                      } catch (err) {
+                        showFeedback('err', `Ката: ${(err as Error).message}`);
+                      }
+                    }}
+                    className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -487,32 +555,54 @@ export const TimetableTab: React.FC<{
             />
             <button
               onClick={async () => {
-                if (!newTeacher.full_name) return;
-                await apiFetch('/api/admin/teachers', { method: 'POST', body: JSON.stringify(newTeacher) });
-                setNewTeacher({ full_name: '', short_name: '', phone: '' });
-                loadMetadata();
+                if (!newTeacher.full_name.trim()) {
+                  showFeedback('err', 'Мугалимдин толук аты-жөнүн жазыңыз');
+                  return;
+                }
+                try {
+                  await apiFetch('/api/admin/teachers', { method: 'POST', body: JSON.stringify(newTeacher) });
+                  setNewTeacher({ full_name: '', short_name: '', phone: '' });
+                  await loadMetadata();
+                  showFeedback('ok', 'Мугалим ийгиликтүү кошулду!');
+                } catch (err) {
+                  showFeedback('err', `Ката: ${(err as Error).message}`);
+                }
               }}
-              className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" /> {t(lang, 'add')}
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
             {teachers.map(tr => (
-              <div key={tr.id} className="p-3 rounded-xl border border-slate-700/20 flex items-center justify-between">
-                <div>
-                  <div className="font-semibold text-sm">{tr.full_name}</div>
-                  <div className="text-xs opacity-60">{tr.short_name} • {tr.phone}</div>
+              <div key={tr.id} className="p-3 rounded-xl border border-slate-700/20 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-semibold text-sm truncate">{tr.full_name}</div>
+                  <div className="text-xs opacity-60 truncate">{tr.short_name} • {tr.phone}</div>
                 </div>
-                <button
-                  onClick={async () => {
-                    await apiFetch(`/api/admin/teachers/${tr.id}`, { method: 'DELETE' });
-                    loadMetadata();
-                  }}
-                  className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => setEditingTeacher({ ...tr })}
+                    title="Өзгөртүү"
+                    className="text-indigo-500 hover:bg-indigo-500/10 p-1.5 rounded-lg cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await apiFetch(`/api/admin/teachers/${tr.id}`, { method: 'DELETE' });
+                        await loadMetadata();
+                        showFeedback('ok', `${tr.full_name} өчүрүлдү`);
+                      } catch (err) {
+                        showFeedback('err', `Ката: ${(err as Error).message}`);
+                      }
+                    }}
+                    className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -551,34 +641,333 @@ export const TimetableTab: React.FC<{
             />
             <button
               onClick={async () => {
-                if (!newRoom.name) return;
-                await apiFetch('/api/admin/classrooms', { method: 'POST', body: JSON.stringify(newRoom) });
-                setNewRoom({ name: '', building: 'Башкы корпус', floor: 1, capacity: 30 });
-                loadMetadata();
+                if (!newRoom.name.trim()) {
+                  showFeedback('err', 'Кабинеттин номерин/аталышын жазыңыз');
+                  return;
+                }
+                try {
+                  await apiFetch('/api/admin/classrooms', { method: 'POST', body: JSON.stringify(newRoom) });
+                  setNewRoom({ name: '', building: 'Башкы корпус', floor: 1, capacity: 30 });
+                  await loadMetadata();
+                  showFeedback('ok', 'Кабинет ийгиликтүү кошулду!');
+                } catch (err) {
+                  showFeedback('err', `Ката: ${(err as Error).message}`);
+                }
               }}
-              className="px-4 py-2 rounded-xl bg-indigo-600 text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" /> {t(lang, 'add')}
             </button>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
             {rooms.map(rm => (
-              <div key={rm.id} className="p-3 rounded-xl border border-slate-700/20 flex items-center justify-between">
-                <div>
-                  <div className="font-bold text-sm">{rm.name}</div>
-                  <div className="text-xs opacity-60">{rm.building}, {rm.floor}-к.</div>
+              <div key={rm.id} className="p-3 rounded-xl border border-slate-700/20 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-sm truncate">{rm.name}</div>
+                  <div className="text-xs opacity-60 truncate">{rm.building}, {rm.floor}-к.</div>
                 </div>
-                <button
-                  onClick={async () => {
-                    await apiFetch(`/api/admin/classrooms/${rm.id}`, { method: 'DELETE' });
-                    loadMetadata();
-                  }}
-                  className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => setEditingRoom({ ...rm })}
+                    title="Өзгөртүү"
+                    className="text-indigo-500 hover:bg-indigo-500/10 p-1.5 rounded-lg cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await apiFetch(`/api/admin/classrooms/${rm.id}`, { method: 'DELETE' });
+                        await loadMetadata();
+                        showFeedback('ok', `${rm.name} өчүрүлдү`);
+                      } catch (err) {
+                        showFeedback('err', `Ката: ${(err as Error).message}`);
+                      }
+                    }}
+                    className="text-rose-500 hover:bg-rose-500/10 p-1.5 rounded-lg cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Edit Class Modal */}
+      {editingClass && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${card}`}>
+            <h3 className="font-bold text-lg">Классты өзгөртүү: {editingClass.name}</h3>
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold opacity-70">Класс аты</label>
+                <input
+                  value={editingClass.name}
+                  onChange={e => setEditingClass({ ...editingClass, name: e.target.value })}
+                  className={inputCls}
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-xs font-semibold opacity-70">Параллель</label>
+                  <input
+                    type="number"
+                    value={editingClass.grade}
+                    onChange={e => setEditingClass({ ...editingClass, grade: Number(e.target.value) })}
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold opacity-70">Смена</label>
+                  <select
+                    value={editingClass.shift}
+                    onChange={e => setEditingClass({ ...editingClass, shift: Number(e.target.value) })}
+                    className={inputCls}
+                  >
+                    <option value={1}>1-смена</option>
+                    <option value={2}>2-смена</option>
+                    <option value={3}>3-смена</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold opacity-70">Окуучу</label>
+                  <input
+                    type="number"
+                    value={editingClass.student_count}
+                    onChange={e => setEditingClass({ ...editingClass, student_count: Number(e.target.value) })}
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setEditingClass(null)}
+                className="px-4 py-2 rounded-xl border border-slate-500/30 text-sm font-semibold cursor-pointer"
+              >
+                {t(lang, 'cancel')}
+              </button>
+              <button
+                onClick={async () => {
+                  try {
+                    await apiFetch(`/api/admin/classes/${editingClass.id}`, {
+                      method: 'PATCH',
+                      body: JSON.stringify(editingClass)
+                    });
+                    setEditingClass(null);
+                    await loadMetadata();
+                    await loadTimetable();
+                    showFeedback('ok', 'Класс ийгиликтүү жаңыртылды!');
+                  } catch (err) {
+                    showFeedback('err', `Ката: ${(err as Error).message}`);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold cursor-pointer"
+              >
+                {t(lang, 'save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Subject Modal */}
+      {editingSubject && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${card}`}>
+            <h3 className="font-bold text-lg">Предметти өзгөртүү</h3>
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold opacity-70">Предмет аты</label>
+                <input
+                  value={editingSubject.name}
+                  onChange={e => setEditingSubject({ ...editingSubject, name: e.target.value })}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold opacity-70">Кыскача аты</label>
+                <input
+                  value={editingSubject.short_name}
+                  onChange={e => setEditingSubject({ ...editingSubject, short_name: e.target.value })}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold opacity-70">Түсү</label>
+                <input
+                  type="color"
+                  value={editingSubject.color}
+                  onChange={e => setEditingSubject({ ...editingSubject, color: e.target.value })}
+                  className="h-10 w-full rounded-xl cursor-pointer"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setEditingSubject(null)}
+                className="px-4 py-2 rounded-xl border border-slate-500/30 text-sm font-semibold cursor-pointer"
+              >
+                {t(lang, 'cancel')}
+              </button>
+              <button
+                onClick={async () => {
+                  try {
+                    await apiFetch(`/api/admin/subjects/${editingSubject.id}`, {
+                      method: 'PATCH',
+                      body: JSON.stringify(editingSubject)
+                    });
+                    setEditingSubject(null);
+                    await loadMetadata();
+                    await loadTimetable();
+                    showFeedback('ok', 'Предмет ийгиликтүү жаңыртылды!');
+                  } catch (err) {
+                    showFeedback('err', `Ката: ${(err as Error).message}`);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold cursor-pointer"
+              >
+                {t(lang, 'save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Teacher Modal */}
+      {editingTeacher && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${card}`}>
+            <h3 className="font-bold text-lg">Мугалимди өзгөртүү</h3>
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold opacity-70">Толук аты-жөнү</label>
+                <input
+                  value={editingTeacher.full_name}
+                  onChange={e => setEditingTeacher({ ...editingTeacher, full_name: e.target.value })}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold opacity-70">Кыскача</label>
+                <input
+                  value={editingTeacher.short_name}
+                  onChange={e => setEditingTeacher({ ...editingTeacher, short_name: e.target.value })}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold opacity-70">Телефон</label>
+                <input
+                  value={editingTeacher.phone}
+                  onChange={e => setEditingTeacher({ ...editingTeacher, phone: e.target.value })}
+                  className={inputCls}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setEditingTeacher(null)}
+                className="px-4 py-2 rounded-xl border border-slate-500/30 text-sm font-semibold cursor-pointer"
+              >
+                {t(lang, 'cancel')}
+              </button>
+              <button
+                onClick={async () => {
+                  try {
+                    await apiFetch(`/api/admin/teachers/${editingTeacher.id}`, {
+                      method: 'PATCH',
+                      body: JSON.stringify(editingTeacher)
+                    });
+                    setEditingTeacher(null);
+                    await loadMetadata();
+                    await loadTimetable();
+                    showFeedback('ok', 'Мугалимдин маалыматы жаңыртылды!');
+                  } catch (err) {
+                    showFeedback('err', `Ката: ${(err as Error).message}`);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold cursor-pointer"
+              >
+                {t(lang, 'save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Classroom Modal */}
+      {editingRoom && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className={`w-full max-w-md rounded-2xl border p-6 space-y-4 ${card}`}>
+            <h3 className="font-bold text-lg">Кабинетти өзгөртүү</h3>
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-semibold opacity-70">Кабинет</label>
+                <input
+                  value={editingRoom.name}
+                  onChange={e => setEditingRoom({ ...editingRoom, name: e.target.value })}
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold opacity-70">Корпус</label>
+                <input
+                  value={editingRoom.building}
+                  onChange={e => setEditingRoom({ ...editingRoom, building: e.target.value })}
+                  className={inputCls}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-xs font-semibold opacity-70">Кабат</label>
+                  <input
+                    type="number"
+                    value={editingRoom.floor}
+                    onChange={e => setEditingRoom({ ...editingRoom, floor: Number(e.target.value) })}
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold opacity-70">Сыйымдуулук</label>
+                  <input
+                    type="number"
+                    value={editingRoom.capacity}
+                    onChange={e => setEditingRoom({ ...editingRoom, capacity: Number(e.target.value) })}
+                    className={inputCls}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setEditingRoom(null)}
+                className="px-4 py-2 rounded-xl border border-slate-500/30 text-sm font-semibold cursor-pointer"
+              >
+                {t(lang, 'cancel')}
+              </button>
+              <button
+                onClick={async () => {
+                  try {
+                    await apiFetch(`/api/admin/classrooms/${editingRoom.id}`, {
+                      method: 'PATCH',
+                      body: JSON.stringify(editingRoom)
+                    });
+                    setEditingRoom(null);
+                    await loadMetadata();
+                    await loadTimetable();
+                    showFeedback('ok', 'Кабинет ийгиликтүү жаңыртылды!');
+                  } catch (err) {
+                    showFeedback('err', `Ката: ${(err as Error).message}`);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-semibold cursor-pointer"
+              >
+                {t(lang, 'save')}
+              </button>
+            </div>
           </div>
         </div>
       )}

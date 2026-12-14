@@ -24,6 +24,15 @@ function isValidAudioBuffer(buf: Buffer, ext: string): boolean {
     const frameSync = buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0;
     return id3 || frameSync;
   }
+  if (ext === '.ogg') {
+    return buf.subarray(0, 4).toString('ascii') === 'OggS';
+  }
+  if (ext === '.webm') {
+    return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+  }
+  if (ext === '.m4a') {
+    return buf.subarray(4, 8).toString('ascii') === 'ftyp';
+  }
   return false;
 }
 
@@ -613,6 +622,14 @@ export function createAdminRouter(
     res.json({ ok: true });
   });
 
+  router.delete('/bells/schedules/:id', (req, res) => {
+    const db = getDbRef();
+    db.prepare('DELETE FROM bell_schedules WHERE id = ?').run(Number(req.params.id));
+    broadcastAudioSync();
+    broadcastDisplayUpdate();
+    res.json({ ok: true });
+  });
+
   router.get('/bells/holidays', (_req, res) => {
     res.json(getDbRef().prepare('SELECT * FROM holiday_exceptions ORDER BY date ASC').all());
   });
@@ -658,7 +675,18 @@ export function createAdminRouter(
 
   router.post('/bells/stop', (_req, res) => {
     bellEngine.emergencyStop('admin');
+    io.to('audio_clients').emit('audio:live_stop');
     res.json({ ok: true });
+  });
+
+  router.post('/bells/announce', (req, res) => {
+    const { audioFileId, targetZones } = req.body || {};
+    if (!audioFileId) {
+      res.status(400).json({ error: 'audioFileId is required' });
+      return;
+    }
+    const result = bellEngine.triggerManualOrTest('manual', 'start', targetZones, Number(audioFileId), 'announcement');
+    res.json(result);
   });
 
   router.get('/bells/history', (_req, res) => {
@@ -676,8 +704,9 @@ export function createAdminRouter(
       return;
     }
     const ext = path.extname(req.file.originalname).toLowerCase();
-    if (ext !== '.mp3' && ext !== '.wav') {
-      res.status(400).json({ error: 'Only .mp3 and .wav files are allowed' });
+    const allowedExt = ['.mp3', '.wav', '.ogg', '.webm', '.m4a'];
+    if (!allowedExt.includes(ext)) {
+      res.status(400).json({ error: 'Only .mp3, .wav, .ogg, .webm, .m4a files are allowed' });
       return;
     }
     if (!isValidAudioBuffer(req.file.buffer, ext)) {
@@ -693,7 +722,14 @@ export function createAdminRouter(
       ? String(req.body.category)
       : 'bell_start';
     const name = String(req.body?.name || req.file.originalname).trim();
-    const mimeType = ext === '.mp3' ? 'audio/mpeg' : 'audio/wav';
+    const mimeMap: Record<string, string> = {
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav',
+      '.ogg': 'audio/ogg',
+      '.webm': 'audio/webm',
+      '.m4a': 'audio/mp4'
+    };
+    const mimeType = mimeMap[ext] || 'audio/mpeg';
 
     const db = getDbRef();
     const r = db
@@ -795,7 +831,7 @@ export function createAdminRouter(
       font_size = 'md',
       show_teacher = 1,
       show_time = 1,
-      grade_groups_json = '[[11,10],[9,8],[7],[5]]'
+      grade_groups_json = '[[11,10],[9],[8],[7],[5],[4],[3],[2],[1]]'
     } = req.body || {};
     db.prepare(
       `UPDATE monitors
@@ -817,107 +853,11 @@ export function createAdminRouter(
       String(font_size),
       show_teacher ? 1 : 0,
       show_time ? 1 : 0,
-      typeof grade_groups_json === 'string' ? grade_groups_json : JSON.stringify(grade_groups_json || [[11, 10], [9, 8], [7], [5]]),
+      typeof grade_groups_json === 'string' ? grade_groups_json : JSON.stringify(grade_groups_json || [[11, 10], [9], [8], [7], [5], [4], [3], [2], [1]]),
       Number(req.params.id)
     );
     broadcastDisplayUpdate();
     res.json({ ok: true });
-  });
-
-  // 13. Announcements
-  router.get('/announcements', (_req, res) => {
-    res.json(
-      getDbRef()
-        .prepare(
-          `SELECT a.*, af.name AS audio_name, af.filename AS audio_filename
-           FROM announcements a
-           LEFT JOIN audio_files af ON af.id = a.audio_file_id
-           ORDER BY a.id DESC`
-        )
-        .all()
-    );
-  });
-
-  router.post('/announcements', (req, res) => {
-    const db = getDbRef();
-    const {
-      title,
-      message,
-      priority = 'normal',
-      audio_file_id = null,
-      target_monitors = [1, 2, 3],
-      target_zones = [1, 2],
-      start_at,
-      end_at,
-      active = 1
-    } = req.body || {};
-    if (!title || !message) {
-      res.status(400).json({ error: 'Title and message are required' });
-      return;
-    }
-    const r = db
-      .prepare(
-        `INSERT INTO announcements (title, message, priority, audio_file_id, target_monitors_json, target_zones_json, start_at, end_at, active, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        String(title),
-        String(message),
-        priority === 'high' ? 'high' : 'normal',
-        audio_file_id ? Number(audio_file_id) : null,
-        JSON.stringify(target_monitors),
-        JSON.stringify(target_zones),
-        String(start_at || '2026-01-01T00:00'),
-        String(end_at || '2027-12-31T23:59'),
-        active ? 1 : 0,
-        getBishkekNow().iso
-      );
-    broadcastDisplayUpdate();
-    logActivity(db, 'info', 'announcement', `Жаңы кулактандыруу кошулду: ${title}`);
-    res.json({ id: Number(r.lastInsertRowid) });
-  });
-
-  router.patch('/announcements/:id', (req, res) => {
-    const db = getDbRef();
-    const { title, message, priority, audio_file_id, target_monitors, target_zones, start_at, end_at, active } = req.body || {};
-    db.prepare(
-      `UPDATE announcements
-       SET title = ?, message = ?, priority = ?, audio_file_id = ?, target_monitors_json = ?, target_zones_json = ?, start_at = ?, end_at = ?, active = ?
-       WHERE id = ?`
-    ).run(
-      String(title),
-      String(message),
-      priority === 'high' ? 'high' : 'normal',
-      audio_file_id ? Number(audio_file_id) : null,
-      JSON.stringify(target_monitors || [1, 2, 3]),
-      JSON.stringify(target_zones || [1, 2]),
-      String(start_at),
-      String(end_at),
-      active ? 1 : 0,
-      Number(req.params.id)
-    );
-    broadcastDisplayUpdate();
-    res.json({ ok: true });
-  });
-
-  router.delete('/announcements/:id', (req, res) => {
-    getDbRef().prepare('DELETE FROM announcements WHERE id = ?').run(Number(req.params.id));
-    broadcastDisplayUpdate();
-    res.json({ ok: true });
-  });
-
-  router.post('/announcements/:id/play', (req, res) => {
-    const db = getDbRef();
-    const ann = db.prepare('SELECT * FROM announcements WHERE id = ?').get(Number(req.params.id)) as
-      | { id: number; audio_file_id: number | null; target_zones_json: string; title: string }
-      | undefined;
-    if (!ann || !ann.audio_file_id) {
-      res.status(400).json({ error: 'Announcement has no attached audio file' });
-      return;
-    }
-    const zones = JSON.parse(ann.target_zones_json || '[1,2]') as number[];
-    const result = bellEngine.triggerManualOrTest('manual', 'start', zones, ann.audio_file_id, `announcement:${ann.title}`);
-    res.json(result);
   });
 
   // 14. Activity Logs & Settings
@@ -1237,127 +1177,6 @@ export function createAdminRouter(
       individualCount,
       importHistory: db.prepare('SELECT * FROM import_history ORDER BY id DESC LIMIT 30').all()
     });
-  });
-
-  // 22. User Management & Role-Based Access Control (Super Admin, Director, Academic Head, Teacher, Display Client)
-  router.get('/roles', (_req, res) => {
-    const db = getDbRef();
-    res.json(db.prepare('SELECT * FROM roles ORDER BY code ASC').all());
-  });
-
-  router.get('/users', (_req, res) => {
-    const db = getDbRef();
-    const users = db
-      .prepare(
-        `SELECT u.id, u.username, u.role, u.phone, u.teacher_id, u.active, u.created_at,
-                t.full_name AS teacher_name
-         FROM users u
-         LEFT JOIN teachers t ON t.id = u.teacher_id
-         ORDER BY u.id ASC`
-      )
-      .all();
-    res.json(users);
-  });
-
-  router.post('/users', requireSuperOrDirector, (req: AuthenticatedRequest, res) => {
-    const db = getDbRef();
-    const { username, password, role = 'academic_head', phone = '', teacher_id = null, active = 1 } = req.body || {};
-    const validRoles = ['admin', 'super_admin', 'director', 'academic_head', 'teacher', 'display_client'];
-    if (!username || !password || String(password).length < 6 || !validRoles.includes(String(role))) {
-      res.status(400).json({ error: 'Жарактуу логин, роль жана кеминде 6 белгиден турган сырсөз талап кылынат' });
-      return;
-    }
-    try {
-      const nowIso = getBishkekNow().iso;
-      const r = db
-        .prepare(
-          `INSERT INTO users (username, password_hash, role, phone, teacher_id, active, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
-          String(username).trim(),
-          hashPassword(String(password)),
-          String(role),
-          String(phone || '').trim(),
-          teacher_id ? Number(teacher_id) : null,
-          active ? 1 : 0,
-          nowIso
-        );
-      logActivity(db, 'info', 'users', `Жаңы колдонуучу түзүлдү: ${username} (${role})`, {
-        createdBy: req.user?.username
-      });
-      res.json({ id: Number(r.lastInsertRowid) });
-    } catch (e: unknown) {
-      res.status(400).json({ error: (e as Error).message });
-    }
-  });
-
-  router.patch('/users/:id', requireSuperOrDirector, (req: AuthenticatedRequest, res) => {
-    const db = getDbRef();
-    const id = Number(req.params.id);
-    const { username, password, role, phone, teacher_id, active } = req.body || {};
-    const cur = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as
-      | { id: number; username: string; role: string; phone: string; teacher_id: number | null; active: number }
-      | undefined;
-    if (!cur) {
-      res.status(404).json({ error: 'Колдонуучу табылган жок' });
-      return;
-    }
-    const nextUsername = String(username ?? cur.username).trim();
-    const nextRole = String(role ?? cur.role).trim();
-    const nextPhone = String(phone ?? cur.phone).trim();
-    const nextTeacherId = teacher_id !== undefined ? (teacher_id ? Number(teacher_id) : null) : cur.teacher_id;
-    const nextActive = active !== undefined ? (active ? 1 : 0) : cur.active;
-
-    if (password && String(password).length >= 6) {
-      db.prepare(
-        'UPDATE users SET username = ?, password_hash = ?, role = ?, phone = ?, teacher_id = ?, active = ? WHERE id = ?'
-      ).run(nextUsername, hashPassword(String(password)), nextRole, nextPhone, nextTeacherId, nextActive, id);
-    } else {
-      db.prepare('UPDATE users SET username = ?, role = ?, phone = ?, teacher_id = ?, active = ? WHERE id = ?').run(
-        nextUsername,
-        nextRole,
-        nextPhone,
-        nextTeacherId,
-        nextActive,
-        id
-      );
-    }
-    logActivity(db, 'info', 'users', `Колдонуучу жаңыртылды: ${nextUsername} (${nextRole})`, {
-      updatedBy: req.user?.username
-    });
-    res.json({ ok: true });
-  });
-
-  router.delete('/users/:id', requireSuperOrDirector, (req: AuthenticatedRequest, res) => {
-    const db = getDbRef();
-    const id = Number(req.params.id);
-    if (id === 1 || id === req.user?.userId) {
-      res.status(400).json({ error: 'Башкы администраторду же өз аккаунтуңузду өчүрүүгө болбойт' });
-      return;
-    }
-    db.prepare('DELETE FROM users WHERE id = ?').run(id);
-    logActivity(db, 'warn', 'users', `Колдонуучу #${id} өчүрүлдү`, { deletedBy: req.user?.username });
-    res.json({ ok: true });
-  });
-
-  // 23. Unified System & Security Audit Logs
-  router.get('/audit-logs', (req, res) => {
-    const db = getDbRef();
-    const limit = Math.max(20, Math.min(500, Number(req.query.limit || 200)));
-    const attendanceAudits = db
-      .prepare(
-        `SELECT a.id, a.event_type, a.actor_role, a.ip_address, a.details_json, a.created_at,
-                t.full_name AS teacher_name, u.username AS actor_username
-         FROM attendance_audit_logs a
-         LEFT JOIN teachers t ON t.id = a.teacher_id
-         LEFT JOIN users u ON u.id = a.actor_user_id
-         ORDER BY a.id DESC
-         LIMIT ?`
-      )
-      .all(limit);
-    const systemLogs = db.prepare('SELECT * FROM activity_logs ORDER BY id DESC LIMIT ?').all(limit);
-    res.json({ attendanceAudits, systemLogs });
   });
 
   return router;

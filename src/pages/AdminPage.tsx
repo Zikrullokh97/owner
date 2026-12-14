@@ -33,15 +33,11 @@ import { ShiftsTab } from '../components/admin/ShiftsTab';
 import { SubstitutionsTab } from '../components/admin/SubstitutionsTab';
 import { BellsTab } from '../components/admin/BellsTab';
 import { DevicesTab } from '../components/admin/DevicesTab';
-import { AnnouncementsTab } from '../components/admin/AnnouncementsTab';
 import { ReportsTab } from '../components/admin/ReportsTab';
 import { SettingsTab } from '../components/admin/SettingsTab';
-import { AttendanceTab } from '../components/admin/AttendanceTab';
-import { UsersAuditTab } from '../components/admin/UsersAuditTab';
 
 type TabId =
   | 'dashboard'
-  | 'attendance'
   | 'timetable'
   | 'pdf_import'
   | 'classes'
@@ -51,10 +47,7 @@ type TabId =
   | 'substitutions'
   | 'devices'
   | 'bells'
-  | 'announcements'
   | 'reports'
-  | 'users'
-  | 'audit_logs'
   | 'settings';
 
 export const AdminPage: React.FC = () => {
@@ -123,10 +116,6 @@ export const AdminPage: React.FC = () => {
         body: JSON.stringify({ username, password })
       });
       setToken(res.token);
-      if (new URLSearchParams(location.search).get('next') === 'documents') {
-        location.replace('/documents?account=staff');
-        return;
-      }
       setAuthed(true);
       setPassword('');
     } catch (err) {
@@ -204,7 +193,6 @@ export const AdminPage: React.FC = () => {
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: 'dashboard', label: 'Башкы бет', icon: <LayoutDashboard className="w-4 h-4" /> },
-    { id: 'attendance', label: 'Мугалимдердин катышуусу', icon: <UserCheck className="w-4 h-4" /> },
     { id: 'timetable', label: 'Сабактардын жадыбалы', icon: <CalendarDays className="w-4 h-4" /> },
     { id: 'pdf_import', label: 'PDF импорт', icon: <FileUp className="w-4 h-4" /> },
     { id: 'classes', label: 'Класстар', icon: <Users className="w-4 h-4" /> },
@@ -214,10 +202,7 @@ export const AdminPage: React.FC = () => {
     { id: 'substitutions', label: 'Сабактарды алмаштыруу', icon: <ArrowLeftRight className="w-4 h-4" /> },
     { id: 'devices', label: 'Экрандар', icon: <MonitorSpeaker className="w-4 h-4" /> },
     { id: 'bells', label: 'Коңгуроо', icon: <Bell className="w-4 h-4" /> },
-    { id: 'announcements', label: 'Кулактандыруулар', icon: <Megaphone className="w-4 h-4" /> },
     { id: 'reports', label: 'Отчёттор', icon: <BarChart3 className="w-4 h-4" /> },
-    { id: 'users', label: 'Колдонуучулар', icon: <UserCog className="w-4 h-4" /> },
-    { id: 'audit_logs', label: 'Аудит журналы', icon: <ShieldAlert className="w-4 h-4" /> },
     { id: 'settings', label: 'Жөндөөлөр', icon: <Settings className="w-4 h-4" /> }
   ];
 
@@ -292,7 +277,6 @@ export const AdminPage: React.FC = () => {
               </a>
             ))}
           </div>
-          <a className="text-sm font-semibold text-blue-200" href="/documents?account=staff">Документтер</a>
           <button
             onClick={() => {
               setToken(null);
@@ -349,7 +333,6 @@ export const AdminPage: React.FC = () => {
 
         <main className="flex-1 p-4 md:p-6 overflow-y-auto">
           {tab === 'dashboard' && <DashboardTab data={dashboardData} lang={lang} dark={dark} />}
-          {tab === 'attendance' && <AttendanceTab lang={lang} dark={dark} />}
           {tab === 'timetable' && <TimetableTab lang={lang} dark={dark} initialSubTab="grid" />}
           {tab === 'pdf_import' && <PdfImportTab lang={lang} dark={dark} />}
           {tab === 'classes' && <TimetableTab lang={lang} dark={dark} initialSubTab="classes" />}
@@ -359,10 +342,7 @@ export const AdminPage: React.FC = () => {
           {tab === 'substitutions' && <SubstitutionsTab lang={lang} dark={dark} />}
           {tab === 'bells' && <BellsTab lang={lang} dark={dark} />}
           {tab === 'devices' && <DevicesTab lang={lang} dark={dark} />}
-          {tab === 'announcements' && <AnnouncementsTab lang={lang} dark={dark} />}
           {tab === 'reports' && <ReportsTab lang={lang} dark={dark} />}
-          {tab === 'users' && <UsersAuditTab dark={dark} mode="users" />}
-          {tab === 'audit_logs' && <UsersAuditTab dark={dark} mode="audit" />}
           {tab === 'settings' && <SettingsTab lang={lang} onLangChange={changeLang} dark={dark} />}
         </main>
       </div>

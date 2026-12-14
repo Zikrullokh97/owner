@@ -20,6 +20,17 @@ export interface AudioDeviceRow {
   audio_unlocked: number;
 }
 
+function subtractOneMinute(hhmm: string): string {
+  const [hStr, mStr] = (hhmm || '').split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isInteger(h) || !Number.isInteger(m)) return '';
+  const total = (h * 60 + m - 1 + 1440) % 1440;
+  const nh = Math.floor(total / 60);
+  const nm = total % 60;
+  return `${String(nh).padStart(2, '0')}:${String(nm).padStart(2, '0')}`;
+}
+
 export class BellEngine {
   private timer: NodeJS.Timeout | null = null;
   private executedKeys = new Set<string>();
@@ -53,13 +64,14 @@ export class BellEngine {
    * Selects at most ONE enabled device per zone to prevent duplicate bells in the same audio zone.
    * Prefers online primary device; if primary is offline, fails over to another online enabled device in that zone.
    */
-  public selectTargetDevicesForZones(targetZones?: number[]): AudioDeviceRow[] {
+  public selectTargetDevicesForZones(targetZones?: number[], playbackReadyOnly = false): AudioDeviceRow[] {
     const allEnabled = this.db
       .prepare('SELECT * FROM audio_devices WHERE enabled = 1 ORDER BY zone_id ASC, is_primary DESC, online DESC, device_number ASC')
       .all() as AudioDeviceRow[];
 
     const byZone = new Map<number, AudioDeviceRow[]>();
     for (const dev of allEnabled) {
+      if (playbackReadyOnly && (!dev.online || !dev.audio_unlocked)) continue;
       if (targetZones && targetZones.length > 0 && !targetZones.includes(dev.zone_id)) continue;
       const list = byZone.get(dev.zone_id) || [];
       list.push(dev);
@@ -82,9 +94,59 @@ export class BellEngine {
     this.evaluateTick(new Date());
   }
 
+  private resolveAudioFile(fileIdRaw: string, fallbackId: number | null, fallbackFilename: string | null) {
+    if (fileIdRaw && Number(fileIdRaw) > 0) {
+      const row = this.db
+        .prepare('SELECT id, filename FROM audio_files WHERE id = ?')
+        .get(Number(fileIdRaw)) as { id: number; filename: string } | undefined;
+      if (row) return { id: row.id, filename: row.filename };
+    }
+    return { id: fallbackId, filename: fallbackFilename };
+  }
+
+  private emitToDesignatedBellListener(event: string, payload: unknown) {
+    const designated = getSetting(this.db, 'bell_playback_device', 'display_1');
+    if (designated === 'all') {
+      this.io.to('bell_listeners').emit(event, payload);
+      return;
+    }
+    const room = this.io.sockets?.adapter?.rooms?.get('bell_listeners');
+    if (!room || room.size === 0) return;
+
+    const socketsMap = this.io.sockets?.sockets;
+    if (!socketsMap) {
+      this.io.to('bell_listeners').emit(event, payload);
+      return;
+    }
+
+    let chosenSocketId: string | null = null;
+    let adminFallbackId: string | null = null;
+    let firstFallbackId: string | null = null;
+
+    for (const sid of room) {
+      const s = socketsMap.get(sid);
+      if (!s) continue;
+      if (!firstFallbackId) firstFallbackId = sid;
+      const dKey = String(s.data?.deviceKey || '');
+      if (dKey === designated) {
+        chosenSocketId = sid;
+        break;
+      }
+      if (!adminFallbackId && dKey === 'admin') {
+        adminFallbackId = sid;
+      }
+    }
+
+    const targetSid = chosenSocketId || adminFallbackId || firstFallbackId;
+    if (targetSid) {
+      this.io.to(targetSid).emit(event, payload);
+    }
+  }
+
   /**
    * Evaluates approved bell schedules for a given instant (independent of display shift switching!).
-   * Returns the count of bells triggered.
+   * Supports 60-second exit music at break start, 60-second entry music before next lesson, and stopping on lesson start.
+   * Returns the count of bells/music triggers fired.
    */
   public evaluateTick(date = new Date()): number {
     let firedCount = 0;
@@ -92,8 +154,12 @@ export class BellEngine {
       if (getSetting(this.db, 'bells_enabled', '1') !== '1') return 0;
 
       const now = getBishkekNow(date);
-      // Only fire within the first 2 seconds of the minute
-      if (now.seconds > 2) return 0;
+      // Allow a late timer tick without replaying a stale bell.
+      if (now.seconds > 15) return 0;
+
+      const breakMusicEnabled = getSetting(this.db, 'break_music_enabled', '1') === '1';
+      const exitMusicSettingId = getSetting(this.db, 'exit_music_file_id', '');
+      const entryMusicSettingId = getSetting(this.db, 'entry_music_file_id', '');
 
       const schedules = getBellSchedulesWithFiles(this.db);
       for (const row of schedules) {
@@ -101,7 +167,13 @@ export class BellEngine {
         const holiday = isHolidayForShift(this.db, now.dateStr, now.dayOfWeek, row.shift);
         if (holiday.holiday) continue;
 
+        // 1. Lesson start -> stop any running entry music & ring start bell
         if (row.start_time === now.hhmm) {
+          this.io.to('bell_listeners').emit('bell:stop_entry_music', {
+            shift: row.shift,
+            lessonNumber: row.lesson_number,
+            timestamp: now.iso
+          });
           if (
             this.fireScheduledBell(
               now.dateStr,
@@ -110,13 +182,45 @@ export class BellEngine {
               'start',
               row.start_time,
               row.start_sound_id,
-              row.start_filename || null
+              row.start_filename || null,
+              { musicPhase: 'start' }
             )
           ) {
             firedCount++;
           }
         }
+
+        // 2. 60 seconds before lesson start -> play 60-second Entry Music
+        if (breakMusicEnabled) {
+          const preStart = subtractOneMinute(row.start_time);
+          if (preStart && preStart === now.hhmm) {
+            const entryAudio = this.resolveAudioFile(
+              entryMusicSettingId,
+              row.start_sound_id,
+              row.start_filename || null
+            );
+            if (
+              this.fireScheduledBell(
+                now.dateStr,
+                row.shift,
+                row.lesson_number,
+                'start',
+                preStart,
+                entryAudio.id,
+                entryAudio.filename,
+                { durationSec: 60, musicPhase: 'entry_music', execKeySuffix: 'entry_music' }
+              )
+            ) {
+              firedCount++;
+            }
+          }
+        }
+
+        // 3. Lesson end (break start) -> play 60-second Exit Music (or regular end bell)
         if (row.end_time === now.hhmm) {
+          const exitAudio = breakMusicEnabled
+            ? this.resolveAudioFile(exitMusicSettingId, row.end_sound_id, row.end_filename || null)
+            : { id: row.end_sound_id, filename: row.end_filename || null };
           if (
             this.fireScheduledBell(
               now.dateStr,
@@ -124,8 +228,9 @@ export class BellEngine {
               row.lesson_number,
               'end',
               row.end_time,
-              row.end_sound_id,
-              row.end_filename || null
+              exitAudio.id,
+              exitAudio.filename,
+              breakMusicEnabled ? { durationSec: 60, musicPhase: 'exit_music' } : { musicPhase: 'end' }
             )
           ) {
             firedCount++;
@@ -145,9 +250,11 @@ export class BellEngine {
     bellType: 'start' | 'end',
     scheduledTime: string,
     audioFileId: number | null,
-    filename: string | null
+    filename: string | null,
+    opts?: { durationSec?: number; musicPhase?: 'start' | 'end' | 'exit_music' | 'entry_music'; execKeySuffix?: string }
   ): boolean {
-    const execKey = `${dateStr}_shift${shift}_lesson${lessonNumber}_${bellType}`;
+    const suffix = opts?.execKeySuffix || bellType;
+    const execKey = `${dateStr}_shift${shift}_lesson${lessonNumber}_${suffix}`;
     const timeKey = `${dateStr}_${scheduledTime}`;
     if (this.executedKeys.has(execKey) || this.executedTimeKeys.has(timeKey)) return false;
 
@@ -165,29 +272,42 @@ export class BellEngine {
       return false;
     }
 
-    this.executedKeys.add(execKey);
-    this.executedTimeKeys.add(timeKey);
-
-    const targets = this.selectTargetDevicesForZones();
+    const targets = this.selectTargetDevicesForZones(undefined, true);
     const zones = targets.map(t => t.zone_id);
     const nowIso = getBishkekNow().iso;
+    const listenerCount = this.io.sockets?.adapter?.rooms?.get('bell_listeners')?.size ?? 0;
 
     const info = this.db
       .prepare(
         `INSERT OR IGNORE INTO bell_history
-         (exec_key, shift, lesson_number, bell_type, scheduled_time, executed_at, status, zones_json, audio_file_id, triggered_by)
-         VALUES (?, ?, ?, ?, ?, ?, 'played', ?, ?, 'scheduler')`
+         (exec_key, shift, lesson_number, bell_type, scheduled_time, executed_at, status, zones_json, audio_file_id, triggered_by, target_devices_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduler', ?)`
       )
-      .run(execKey, shift, lessonNumber, bellType, scheduledTime, nowIso, JSON.stringify(zones), audioFileId);
+      .run(
+        execKey,
+        shift,
+        lessonNumber,
+        bellType,
+        scheduledTime,
+        nowIso,
+        targets.length > 0 || listenerCount > 0 ? 'sent' : 'skipped',
+        JSON.stringify(zones),
+        audioFileId,
+        JSON.stringify(targets.map(d => d.device_number))
+      );
 
+    this.executedKeys.add(execKey);
+    this.executedTimeKeys.add(timeKey);
     if (info.changes === 0) {
       // Already executed in DB
       return false;
     }
 
-    const globalVol = Number(getSetting(this.db, 'bell_volume', '85'));
-    const globalDur = Number(getSetting(this.db, 'bell_max_duration_sec', '10'));
+    const isMusicPhase = opts?.musicPhase === 'exit_music' || opts?.musicPhase === 'entry_music';
+    const globalVol = Number(getSetting(this.db, isMusicPhase ? 'music_volume' : 'bell_volume', '85'));
+    const globalDur = opts?.durationSec ?? Number(getSetting(this.db, 'bell_max_duration_sec', '10'));
     const soundUrl = filename ? `/uploads/${filename}` : `/uploads/default-bell-${bellType}.wav`;
+    const musicPhase = opts?.musicPhase || bellType;
 
     for (const dev of targets) {
       this.io.to(`audio:${dev.device_number}`).emit('bell:trigger', {
@@ -195,20 +315,35 @@ export class BellEngine {
         shift,
         lessonNumber,
         bellType,
+        musicPhase,
         soundUrl,
-        volume: dev.volume ?? globalVol,
-        maxDurationSec: dev.max_duration_sec ?? globalDur,
+        volume: isMusicPhase ? globalVol : (dev.volume ?? globalVol),
+        maxDurationSec: isMusicPhase ? 60 : (dev.max_duration_sec ?? globalDur),
         triggeredBy: 'scheduler',
         timestamp: nowIso
       });
     }
+
+    // Broadcast to ONE designated bell listener device (preventing duplicate playback across multiple monitors)
+    this.emitToDesignatedBellListener('bell:trigger', {
+      execKey,
+      shift,
+      lessonNumber,
+      bellType,
+      musicPhase,
+      soundUrl,
+      volume: globalVol,
+      maxDurationSec: globalDur,
+      triggeredBy: 'scheduler',
+      timestamp: nowIso
+    });
 
     this.io.to('admin').emit('bell:history_updated');
     logActivity(
       this.db,
       'info',
       'bell',
-      `${shift}-смена, ${lessonNumber}-сабак (${bellType === 'start' ? 'Башталышы' : 'Аягы'}) коңгуроо кагылды`,
+      `${shift}-смена, ${lessonNumber}-сабак (${bellType === 'start' ? 'Башталышы' : 'Аягы'}) коңгуроо: ${targets.length} түзмөккө жөнөтүлдү`,
       { execKey, zones, devices: targets.map(d => d.device_number) }
     );
     return true;
@@ -257,6 +392,18 @@ export class BellEngine {
         timestamp: now.iso
       });
     }
+
+    this.io.to('bell_listeners').emit('bell:trigger', {
+      execKey,
+      shift: 0,
+      lessonNumber: 0,
+      bellType: mode,
+      soundUrl,
+      volume: globalVol,
+      maxDurationSec: mode === 'test' ? 4 : globalDur,
+      triggeredBy,
+      timestamp: now.iso
+    });
 
     this.io.to('admin').emit('bell:history_updated');
     logActivity(this.db, 'info', 'bell', mode === 'manual' ? 'Кол менен коңгуроо кагылды' : 'Тесттик үн ойнотулду', {

@@ -190,7 +190,7 @@ export function compareClassesByGradeDescLetterAsc<T extends { grade: number; na
 }
 
 export function parseGradeGroupsConfig(rawJson: unknown): number[][] {
-  const defaultGroups: number[][] = [[11, 10], [9, 8], [7], [5]];
+  const defaultGroups: number[][] = [[11, 10], [9], [8], [7], [5], [4], [3], [2], [1]];
   try {
     const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
     if (Array.isArray(parsed) && parsed.length > 0) {
@@ -842,26 +842,6 @@ export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: nu
 
   const baseStatus = computeShiftStatus(db, date);
 
-  const nowIso = now.iso.slice(0, 16);
-  const announcements = (
-    db
-      .prepare(
-        `SELECT a.*, af.filename AS audio_filename
-         FROM announcements a
-         LEFT JOIN audio_files af ON af.id = a.audio_file_id
-         WHERE a.active = 1 AND a.start_at <= ? AND a.end_at >= ?
-         ORDER BY CASE WHEN a.priority = 'high' THEN 0 ELSE 1 END, a.created_at DESC`
-      )
-      .all(nowIso, nowIso) as Array<Record<string, unknown>>
-  ).filter(a => {
-    try {
-      const targets = JSON.parse(String(a.target_monitors_json || '[]')) as number[];
-      return targets.length === 0 || targets.includes(monitorNumber);
-    } catch {
-      return true;
-    }
-  });
-
   return {
     schoolName: getSetting(db, 'school_name', 'Гафур Гулям атындагы жалпы орто билим берүү мектеби'),
     defaultLanguage: getSetting(db, 'default_language', 'ky'),
@@ -884,7 +864,6 @@ export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: nu
     entries,
     lessonPeriods,
     bellSchedules,
-    announcements,
     serverEpochMs: date.getTime()
   };
 }

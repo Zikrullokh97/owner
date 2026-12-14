@@ -3,7 +3,92 @@
 @layer base {
   html, body, #root {
     height: 100%;
+    font-family: 'Inter', 'Manrope', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
+}
+
+@keyframes pageFadeIn {
+  from {
+    opacity: 0.35;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-page-fade {
+  animation: pageFadeIn 320ms ease-out;
+}
+
+/* Smart Display CSS Variables: Light & Dark Modes (Apple UI / Material 3) */
+.tv-theme-light {
+  --tv-bg: #F1F5F9;
+  --tv-panel-bg: #FFFFFF;
+  --tv-panel-border: rgba(15, 23, 42, 0.06);
+  --tv-panel-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --tv-cell-bg: #FFFFFF;
+  --tv-cell-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --tv-cell-completed-bg: #F8FAFC;
+  --tv-cell-active-bg: #DCFCE7;
+  --tv-cell-active-border: #22C55E;
+  --tv-cell-next-bg: #DBEAFE;
+  --tv-cell-next-border: #60A5FA;
+  --tv-cell-sub-bg: #FEF3C7;
+  --tv-cell-sub-border: #F59E0B;
+  --tv-cell-cancel-bg: #FEE2E2;
+  --tv-cell-cancel-border: #EF4444;
+  --tv-break-bg: #FEF3C7;
+  --tv-break-border: #F59E0B;
+  --tv-break-text: #B45309;
+  --tv-text-primary: #0F172A;
+  --tv-text-secondary: #64748B;
+  --tv-active-text: #14532D;
+  --tv-active-meta: #15803D;
+  --tv-active-badge-bg: #22C55E;
+  --tv-active-badge-text: #FFFFFF;
+  --tv-next-badge-bg: #3B82F6;
+  --tv-next-badge-text: #FFFFFF;
+  --tv-class-bg: #FFFFFF;
+  --tv-pill-bg: #F1F5F9;
+  --tv-pill-border: rgba(15, 23, 42, 0.08);
+  --tv-progress-track: #E2E8F0;
+}
+
+.tv-theme-dark {
+  --tv-bg: #0B1120;
+  --tv-panel-bg: #111A2E;
+  --tv-panel-border: rgba(148, 163, 184, 0.12);
+  --tv-panel-shadow: 0 4px 20px -2px rgba(0, 0, 0, 0.25);
+  --tv-cell-bg: #151F32;
+  --tv-cell-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  --tv-cell-completed-bg: #11192A;
+  --tv-cell-active-bg: rgba(16, 185, 129, 0.16);
+  --tv-cell-active-border: #10B981;
+  --tv-cell-next-bg: rgba(59, 130, 246, 0.16);
+  --tv-cell-next-border: rgba(59, 130, 246, 0.6);
+  --tv-cell-sub-bg: rgba(245, 158, 11, 0.16);
+  --tv-cell-sub-border: rgba(245, 158, 11, 0.55);
+  --tv-cell-cancel-bg: rgba(244, 63, 94, 0.16);
+  --tv-cell-cancel-border: rgba(244, 63, 94, 0.55);
+  --tv-break-bg: rgba(245, 158, 11, 0.18);
+  --tv-break-border: #F59E0B;
+  --tv-break-text: #FDE68A;
+  --tv-text-primary: #F8FAFC;
+  --tv-text-secondary: #94A3B8;
+  --tv-active-text: #F8FAFC;
+  --tv-active-meta: #6EE7B7;
+  --tv-active-badge-bg: #10B981;
+  --tv-active-badge-text: #0B1120;
+  --tv-next-badge-bg: #3B82F6;
+  --tv-next-badge-text: #F8FAFC;
+  --tv-class-bg: #111A2E;
+  --tv-pill-bg: #151F32;
+  --tv-pill-border: rgba(148, 163, 184, 0.16);
+  --tv-progress-track: #0B1120;
+}
+
+.tv-transition {
+  transition: background-color 250ms ease, color 250ms ease, border-color 250ms ease, box-shadow 250ms ease;
 }
 
 /* Minimal scrollbar for kiosk & admin tables */

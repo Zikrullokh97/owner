@@ -73,6 +73,14 @@ test('EduSphere End-to-End Integration Suite', async t => {
     adminToken = data.token;
   });
 
+  await t.test('Retired modules are inaccessible', async () => {
+    for (const path of ['/attend', '/documents', '/api/documents', '/api/admin/attendance/report',
+      '/api/public/display/1/qr', '/api/public/display/1/attendance-summary', '/api/admin/announcements']) {
+      const response = await fetch(baseUrl + path, { headers: { Authorization: 'Bearer ' + adminToken } });
+      assert.ok([404, 410].includes(response.status), path);
+    }
+  });
+
   await t.test('3. Timetable Conflict Validation (Teacher & Classroom)', async () => {
     const classes = (await (
       await fetch(`${baseUrl}/api/admin/classes`, { headers: { Authorization: `Bearer ${adminToken}` } })
@@ -393,17 +401,22 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.equal(d3Before.shiftStatus.schoolDayStatus.showActiveHighlights, true);
 
     // Verify Shift 1 strict grade-based pages on Display 3:
-    // Page 1 = Grades 11 & 10 (sorted 11А, 11Б, 10А, 10Б); Page 2 = Grades 9 & 8 (sorted 9А..9Г, 8А..8Г)
-    assert.equal(d3Before.gradePages.length, 2);
+    // Page 1 = Grades 11 & 10 (11А, 11Б, 10А, 10Б); Page 2 = Grade 9 (9А..9Г); Page 3 = Grade 8 (8А..8Г)
+    assert.equal(d3Before.gradePages.length, 3);
     assert.deepEqual(d3Before.gradePages[0].grades, [11, 10]);
     assert.deepEqual(
       d3Before.gradePages[0].classes.map(c => c.name),
       ['11А', '11Б', '10А', '10Б']
     );
-    assert.deepEqual(d3Before.gradePages[1].grades, [9, 8]);
+    assert.deepEqual(d3Before.gradePages[1].grades, [9]);
     assert.deepEqual(
       d3Before.gradePages[1].classes.map(c => c.name),
-      ['9А', '9Б', '9В', '9Г', '8А', '8Б', '8В', '8Г']
+      ['9А', '9Б', '9В', '9Г']
+    );
+    assert.deepEqual(d3Before.gradePages[2].grades, [8]);
+    assert.deepEqual(
+      d3Before.gradePages[2].classes.map(c => c.name),
+      ['8А', '8Б', '8В', '8Г']
     );
 
     // D. Exact 13:00:00 -> Shift 2 across all 3 displays (no mixing, zero refresh payload includes both shifts!)
@@ -526,9 +539,12 @@ test('EduSphere End-to-End Integration Suite', async t => {
       'Subject names must never be truncated with ellipsis'
     );
 
-    // E. Pagination config: 10-second rotation
-    assert.equal(d1Before.monitor.page_interval_sec, 10);
+    // E. Pagination config: 8-second rotation and strict descending grade order on Display 1
+    assert.equal(d1Before.monitor.page_interval_sec, 8);
     assert.ok(d1Before.gradePages.length > 1, 'Display 1 Shift 1 rotates across multiple grade groups');
+    assert.deepEqual(d1Before.gradePages[0].grades, [11, 10]);
+    assert.deepEqual(d1Before.gradePages[1].grades, [9]);
+    assert.deepEqual(d1Before.gradePages[2].grades, [8]);
 
     // F. Bell engine independence: display switch at 13:00:00 MUST NOT trigger a bell
     const bellsAtSwitch = srv.bellEngine.evaluateTick(new Date('2026-11-25T13:00:00+06:00'));
@@ -602,5 +618,147 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.equal(hol.shiftStatus.schoolDayStatus.showActiveHighlights, false);
     assert.equal(hol.shiftStatus.schoolDayStatus.showCountdown, false);
     assert.equal(srv.bellEngine.evaluateTick(new Date('2026-03-21T08:00:00+06:00')), 0);
+  });
+
+  await t.test('9. Lesson <-> Break Transitions, Single Bell Per Scheduled Time & Attendance Preservation', async () => {
+    const fetchDisplayAt = async (mon: number, iso: string) => {
+      const r = await fetch(`${baseUrl}/api/public/display/${mon}?at=${encodeURIComponent(iso)}`);
+      assert.equal(r.status, 200);
+      return (await r.json()) as {
+        shiftStatus: {
+          schoolDayStatus: {
+            phase: string;
+            label: string;
+            currentLesson: number | null;
+            currentLessonStart: string | null;
+            currentLessonEnd: string | null;
+            nextLesson: number | null;
+            nextLessonStart: string | null;
+            nextSeconds: number | null;
+          };
+        };
+      };
+    };
+
+    // 1. Preserve previous attendance records in SQLite while attendance endpoints remain disabled
+    const db = getDb();
+    const firstTeacher = db.prepare('SELECT id FROM teachers ORDER BY id ASC LIMIT 1').get() as { id: number };
+    db.prepare(
+      `INSERT OR IGNORE INTO teacher_attendance (teacher_id, attendance_date, check_in_time, arrival_status, created_at, updated_at)
+       VALUES (?, '2026-11-20', '07:55:00', 'on_time', '2026-11-20T07:55:00+06:00', '2026-11-20T07:55:00+06:00')`
+    ).run(firstTeacher.id);
+    const savedRow = db
+      .prepare("SELECT check_in_time FROM teacher_attendance WHERE teacher_id = ? AND attendance_date = '2026-11-20'")
+      .get(firstTeacher.id) as { check_in_time: string } | undefined;
+    assert.equal(savedRow?.check_in_time, '07:55:00');
+
+    // 2. Lesson 1 -> Break transition (08:44:59 -> 08:45:00 on Thursday 2026-11-26)
+    const beforeBreak = await fetchDisplayAt(3, '2026-11-26T08:44:59+06:00');
+    assert.equal(beforeBreak.shiftStatus.schoolDayStatus.phase, 'in_lesson');
+    assert.equal(beforeBreak.shiftStatus.schoolDayStatus.label, 'Сабак жүрүп жатат');
+    assert.equal(beforeBreak.shiftStatus.schoolDayStatus.currentLesson, 1);
+    assert.equal(beforeBreak.shiftStatus.schoolDayStatus.nextSeconds, 1);
+
+    const atBreak = await fetchDisplayAt(3, '2026-11-26T08:45:00+06:00');
+    assert.equal(atBreak.shiftStatus.schoolDayStatus.phase, 'break');
+    assert.equal(atBreak.shiftStatus.schoolDayStatus.label, 'Тыныгуу');
+    assert.equal(atBreak.shiftStatus.schoolDayStatus.nextLesson, 2);
+    assert.equal(atBreak.shiftStatus.schoolDayStatus.nextLessonStart, '08:50');
+    assert.equal(atBreak.shiftStatus.schoolDayStatus.nextSeconds, 300);
+
+    // Bell fires ONCE at 08:45:00 (end of Lesson 1), never twice on 08:45:01 / 08:45:02
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-26T08:45:00+06:00')), 1);
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-26T08:45:01+06:00')), 0);
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-26T08:45:02+06:00')), 0);
+
+    // 3. Break -> Lesson 2 transition (08:49:59 -> 08:50:00)
+    const endOfBreak = await fetchDisplayAt(3, '2026-11-26T08:49:59+06:00');
+    assert.equal(endOfBreak.shiftStatus.schoolDayStatus.phase, 'break');
+    assert.equal(endOfBreak.shiftStatus.schoolDayStatus.nextSeconds, 1);
+
+    const atLesson2 = await fetchDisplayAt(3, '2026-11-26T08:50:00+06:00');
+    assert.equal(atLesson2.shiftStatus.schoolDayStatus.phase, 'in_lesson');
+    assert.equal(atLesson2.shiftStatus.schoolDayStatus.label, 'Сабак жүрүп жатат');
+    assert.equal(atLesson2.shiftStatus.schoolDayStatus.currentLesson, 2);
+    assert.equal(atLesson2.shiftStatus.schoolDayStatus.currentLessonStart, '08:50');
+    assert.equal(atLesson2.shiftStatus.schoolDayStatus.currentLessonEnd, '09:35');
+
+    // Bell fires ONCE at 08:50:00 (start of Lesson 2) and broadcasts to bell_listeners (laptops/phones/TVs), never twice
+    const bellSock = ioClient(baseUrl, { transports: ['websocket'] });
+    await new Promise<void>(resolve => bellSock.on('connect', resolve));
+    bellSock.emit('bell:listen');
+    await new Promise(r => setTimeout(r, 80));
+    let receivedBellSoundUrl = '';
+    bellSock.on('bell:trigger', (p: { soundUrl?: string }) => {
+      receivedBellSoundUrl = p.soundUrl || '';
+    });
+
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-26T08:50:00+06:00')), 1);
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-26T08:50:01+06:00')), 0);
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-26T08:50:02+06:00')), 0);
+    await new Promise(r => setTimeout(r, 120));
+    assert.ok(receivedBellSoundUrl.startsWith('/uploads/'));
+    bellSock.disconnect();
+  });
+
+  await t.test('10. 60s Break Exit Music, 60s Pre-Lesson Entry Music, Stop on Start & Single-Device Targeting', async () => {
+    const db = getDb();
+    // Configure distinct exit & entry music settings + single designated device display_1
+    await fetch(`${baseUrl}/api/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        break_music_enabled: '1',
+        music_volume: '80',
+        bell_playback_device: 'display_1'
+      })
+    });
+
+    const sockD1 = ioClient(baseUrl, { transports: ['websocket'] });
+    const sockD2 = ioClient(baseUrl, { transports: ['websocket'] });
+    await Promise.all([
+      new Promise<void>(resolve => sockD1.on('connect', resolve)),
+      new Promise<void>(resolve => sockD2.on('connect', resolve))
+    ]);
+
+    sockD1.emit('bell:listen', { deviceKey: 'display_1' });
+    sockD2.emit('bell:listen', { deviceKey: 'display_2' });
+    await new Promise(r => setTimeout(r, 80));
+
+    const d1Events: Array<{ musicPhase?: string; maxDurationSec?: number }> = [];
+    const d2Events: Array<{ musicPhase?: string; maxDurationSec?: number }> = [];
+    let d1StoppedEntry = false;
+
+    sockD1.on('bell:trigger', (p: { musicPhase?: string; maxDurationSec?: number }) => d1Events.push(p));
+    sockD2.on('bell:trigger', (p: { musicPhase?: string; maxDurationSec?: number }) => d2Events.push(p));
+    sockD1.on('bell:stop_entry_music', () => {
+      d1StoppedEntry = true;
+    });
+
+    // 1. Lesson 2 ends at 09:35:00 on Friday 2026-11-27 -> 60s Exit Music on designated display_1 ONLY
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:35:00+06:00')), 1);
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:35:05+06:00')), 0);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(d1Events.length, 1);
+    assert.equal(d1Events[0].musicPhase, 'exit_music');
+    assert.equal(d1Events[0].maxDurationSec, 60);
+    assert.equal(d2Events.length, 0, 'Non-designated display_2 must NOT play duplicate music');
+
+    // 2. 60s before Lesson 3 starts (09:44:00 for 09:45:00) -> 60s Entry Music on display_1 ONLY
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:44:00+06:00')), 1);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(d1Events.length, 2);
+    assert.equal(d1Events[1].musicPhase, 'entry_music');
+    assert.equal(d1Events[1].maxDurationSec, 60);
+    assert.equal(d2Events.length, 0);
+
+    // 3. Lesson 3 starts at 09:45:00 -> stops entry_music immediately
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:45:00+06:00')), 1);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(d1StoppedEntry, true, 'Entry music must stop when lesson starts');
+
+    sockD1.disconnect();
+    sockD2.disconnect();
+    assert.ok(db);
   });
 });

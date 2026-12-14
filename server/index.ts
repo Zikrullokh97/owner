@@ -9,13 +9,10 @@ import { CLIENT_DIST_DIR, HOST, PORT, UPLOADS_DIR, ensureDirectories } from './c
 import { getDb, logActivity } from './db.js';
 import { seedIfNeeded } from './seed.js';
 import { loadInitialRealPdfsIfNeeded } from './realDataLoader.js';
-import { ensureAttendanceBootstrap } from './attendanceService.js';
 import { BellEngine } from './bellEngine.js';
-import { documentsRouter } from './routes/documents.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createPublicRouter } from './routes/public.js';
 import { createAdminRouter } from './routes/admin.js';
-import { createAdminAttendanceRouter, createTeacherAttendanceRouter } from './routes/attendance.js';
 import { getBishkekNow } from './timeUtils.js';
 
 export async function createServerApp() {
@@ -23,7 +20,6 @@ export async function createServerApp() {
   const db = getDb();
   seedIfNeeded(db);
   await loadInitialRealPdfsIfNeeded(db);
-  ensureAttendanceBootstrap(db);
 
   // Reset online statuses on fresh boot
   db.prepare('UPDATE monitors SET online = 0').run();
@@ -78,17 +74,23 @@ export async function createServerApp() {
     res.json({ ok: true, time: getBishkekNow().iso, https: useDirectHttps });
   });
 
-  app.use('/api/documents', documentsRouter());
+  app.use(['/documents', '/attend', '/verify', '/api/admin/attendance', '/api/admin/announcements', '/api/admin/audit-logs', '/api/admin/users', '/api/admin/roles'], (_req, res) => { res.sendStatus(410); });
   app.use('/api/auth', createAuthRouter(db));
   app.use('/api/public', createPublicRouter(db));
-  app.use('/api/teacher/attendance', createTeacherAttendanceRouter(() => getDb(), io));
-  app.use('/api/admin/attendance', createAdminAttendanceRouter(() => getDb(), io));
   app.use('/api/admin', createAdminRouter(() => getDb(), io, bellEngine));
 
   // Track socket connections for monitors, audio devices, and admins
   io.on('connection', socket => {
     socket.on('admin:join', () => {
       socket.join('admin');
+      socket.join('bell_listeners');
+    });
+
+    socket.on('bell:listen', (payload?: { deviceKey?: string }) => {
+      socket.join('bell_listeners');
+      if (payload?.deviceKey) {
+        socket.data.deviceKey = String(payload.deviceKey);
+      }
     });
 
     socket.on('monitor:register', (payload: { monitorNumber?: number }) => {
@@ -130,8 +132,22 @@ export async function createServerApp() {
 
     socket.on('audio:played', (payload: { deviceNumber?: number; execKey?: string }) => {
       if (payload?.execKey) {
+        getDb()
+          .prepare("UPDATE bell_history SET status = 'played' WHERE exec_key = ? AND status = 'sent'")
+          .run(payload.execKey);
+        io.to('admin').emit('bell:history_updated');
         logActivity(getDb(), 'info', 'audio', `Аудио түзмөк #${payload.deviceNumber} коңгуроону ойнотту`, payload);
       }
+    });
+
+    socket.on('admin:mic_broadcast', (payload: { audioBase64?: string; mimeType?: string; seq?: number }) => {
+      if (payload?.audioBase64) {
+        io.to('audio_clients').emit('audio:live_chunk', payload);
+      }
+    });
+
+    socket.on('admin:mic_stop', () => {
+      io.to('audio_clients').emit('audio:live_stop');
     });
 
     socket.on('disconnect', () => {

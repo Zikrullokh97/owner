@@ -9,7 +9,6 @@ import {
   type AuthenticatedRequest
 } from '../auth.js';
 import { logActivity } from '../db.js';
-import { logAttendanceAudit } from '../attendanceService.js';
 
 const loginAttempts = new Map<string, { count: number; lockedUntil: number }>();
 
@@ -42,12 +41,7 @@ export function createAuthRouter(db: CompatDatabase): Router {
         count: nextCount,
         lockedUntil: nextCount >= 8 ? now + 60_000 : 0
       });
-      logAttendanceAudit(db, {
-        eventType: 'unauthorized',
-        actorRole: 'anonymous',
-        ipAddress: ip,
-        details: { username: username.trim(), target: 'admin_login' }
-      });
+      logActivity(db, 'warn', 'auth', `Ийгиликсиз кирүү аракети: "${username.trim()}"`, { ip });
       res.status(401).json({ error: 'Invalid credentials' });
       return;
     }
@@ -59,90 +53,6 @@ export function createAuthRouter(db: CompatDatabase): Router {
     res.json({
       token,
       user: { id: user.id, username: user.username, role: user.role }
-    });
-  });
-
-  // Teacher Login (phone number OR username + password)
-  router.post('/teacher-login', (req, res) => {
-    const ip = req.ip || 'unknown';
-    const now = Date.now();
-    const key = `teacher:${ip}`;
-    const record = loginAttempts.get(key);
-    if (record && record.lockedUntil > now) {
-      res.status(429).json({ error: 'Өтө көп аракет жасалды. Бир мүнөт күтүңүз.' });
-      return;
-    }
-
-    const identifierRaw = req.body?.identifier ?? req.body?.username ?? req.body?.phone ?? '';
-    const password = req.body?.password ?? '';
-    if (typeof identifierRaw !== 'string' || typeof password !== 'string' || !identifierRaw.trim() || !password) {
-      res.status(400).json({ error: 'Телефон номери/логин жана сырсөз талап кылынат' });
-      return;
-    }
-
-    const identifier = identifierRaw.trim();
-    const normalizedDigits = identifier.replace(/[\s\-()]/g, '');
-
-    const user = db
-      .prepare(
-        `SELECT u.id, u.username, u.phone, u.password_hash, u.role, u.teacher_id, u.active,
-                t.full_name AS teacher_name
-         FROM users u
-         LEFT JOIN teachers t ON t.id = u.teacher_id
-         WHERE u.role = 'teacher'
-           AND (u.username = ? OR u.phone = ? OR REPLACE(REPLACE(REPLACE(REPLACE(u.phone, ' ', ''), '-', ''), '(', ''), ')', '') = ?)`
-      )
-      .get(identifier, identifier, normalizedDigits) as
-      | {
-          id: number;
-          username: string;
-          phone: string;
-          password_hash: string;
-          role: string;
-          teacher_id: number | null;
-          active: number;
-          teacher_name: string | null;
-        }
-      | undefined;
-
-    if (!user || user.active === 0 || !user.teacher_id || !verifyPassword(password, user.password_hash)) {
-      const nextCount = (record?.count || 0) + 1;
-      loginAttempts.set(key, {
-        count: nextCount,
-        lockedUntil: nextCount >= 8 ? now + 60_000 : 0
-      });
-      logAttendanceAudit(db, {
-        eventType: 'unauthorized',
-        actorRole: 'anonymous',
-        ipAddress: ip,
-        details: { identifier, reason: 'invalid_teacher_credentials' }
-      });
-      res.status(401).json({ error: 'Логин/телефон же сырсөз туура эмес' });
-      return;
-    }
-
-    loginAttempts.delete(key);
-    const token = signToken(
-      {
-        userId: user.id,
-        username: user.username,
-        role: 'teacher',
-        teacherId: user.teacher_id,
-        fullName: user.teacher_name || user.username
-      },
-      86400 * 30 // 30-day persistent mobile session
-    );
-
-    res.json({
-      token,
-      user: {
-        id: user.id,
-        username: user.username,
-        phone: user.phone,
-        role: 'teacher',
-        teacherId: user.teacher_id,
-        fullName: user.teacher_name || user.username
-      }
     });
   });
 
