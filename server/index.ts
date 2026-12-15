@@ -9,6 +9,7 @@ import { CLIENT_DIST_DIR, HOST, PORT, UPLOADS_DIR, ensureDirectories } from './c
 import { getDb, logActivity } from './db.js';
 import { seedIfNeeded } from './seed.js';
 import { loadInitialRealPdfsIfNeeded } from './realDataLoader.js';
+import { restoreAudioAndSettingsFromSupabase } from './supabaseSync.js';
 import { BellEngine } from './bellEngine.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createPublicRouter } from './routes/public.js';
@@ -20,6 +21,7 @@ export async function createServerApp() {
   const db = getDb();
   seedIfNeeded(db);
   await loadInitialRealPdfsIfNeeded(db);
+  await restoreAudioAndSettingsFromSupabase(db);
 
   // Reset online statuses on fresh boot
   db.prepare('UPDATE monitors SET online = 0').run();

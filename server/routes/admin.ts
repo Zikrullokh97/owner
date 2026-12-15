@@ -11,6 +11,11 @@ import { DB_PATH, UPLOADS_DIR } from '../config.js';
 import { getSetting, logActivity, reloadDb, setSetting } from '../db.js';
 import { computeShiftStatus, getBellSchedulesWithFiles } from '../scheduleHelper.js';
 import { getBishkekNow } from '../timeUtils.js';
+import {
+  deleteAudioFileFromSupabase,
+  syncAudioFileToSupabase,
+  syncBellSettingsToSupabase
+} from '../supabaseSync.js';
 import { extractPdfSchedule, type ExtractedPdfResult } from '../pdfExtractor.js';
 import { importPdfResultToDb } from '../realDataLoader.js';
 
@@ -21,8 +26,12 @@ function isValidAudioBuffer(buf: Buffer, ext: string): boolean {
   }
   if (ext === '.mp3') {
     const id3 = buf.subarray(0, 3).toString('ascii') === 'ID3';
-    const frameSync = buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0;
-    return id3 || frameSync;
+    if (id3) return true;
+    const scanLimit = Math.min(buf.length - 1, 4096);
+    for (let i = 0; i < scanLimit; i++) {
+      if (buf[i] === 0xff && (buf[i + 1] & 0xe0) === 0xe0) return true;
+    }
+    return false;
   }
   if (ext === '.ogg') {
     return buf.subarray(0, 4).toString('ascii') === 'OggS';
@@ -616,6 +625,8 @@ export function createAdminRouter(
       }
     });
     tx();
+    const allScheds = db.prepare('SELECT shift, lesson_number, start_time, end_time, start_sound_id, end_sound_id, enabled FROM bell_schedules').all();
+    void syncBellSettingsToSupabase([{ key: 'bell_schedules_json', value: JSON.stringify(allScheds) }]);
     broadcastAudioSync();
     broadcastDisplayUpdate();
     logActivity(db, 'info', 'bell', 'Коңгуроо жадыбалы жаңыртылды');
@@ -698,7 +709,7 @@ export function createAdminRouter(
     res.json(getDbRef().prepare('SELECT * FROM audio_files ORDER BY id DESC').all());
   });
 
-  router.post('/audio/upload', memoryUpload.single('file'), (req, res) => {
+  router.post('/audio/upload', memoryUpload.single('file'), async (req, res) => {
     if (!req.file) {
       res.status(400).json({ error: 'Audio file is required' });
       return;
@@ -732,27 +743,46 @@ export function createAdminRouter(
     const mimeType = mimeMap[ext] || 'audio/mpeg';
 
     const db = getDbRef();
+    const createdAt = getBishkekNow().iso;
     const r = db
       .prepare(
         `INSERT INTO audio_files (name, original_name, filename, mime_type, size_bytes, category, duration_sec, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(name, req.file.originalname, filename, mimeType, req.file.size, category, 5, getBishkekNow().iso);
+      .run(name, req.file.originalname, filename, mimeType, req.file.size, category, 5, createdAt);
+
+    const newId = Number(r.lastInsertRowid);
+    await syncAudioFileToSupabase(
+      {
+        id: newId,
+        name,
+        original_name: req.file.originalname,
+        filename,
+        mime_type: mimeType,
+        size_bytes: req.file.size,
+        category,
+        duration_sec: 5,
+        created_at: createdAt
+      },
+      req.file.buffer
+    );
 
     broadcastAudioSync();
     logActivity(db, 'info', 'audio', `Жаңы аудио файл жүктөлдү: ${name}`);
-    res.json({ id: Number(r.lastInsertRowid), filename });
+    res.json({ id: newId, filename });
   });
 
   router.delete('/audio/files/:id', (req, res) => {
     const db = getDbRef();
-    const file = db.prepare('SELECT * FROM audio_files WHERE id = ?').get(Number(req.params.id)) as
+    const fileId = Number(req.params.id);
+    const file = db.prepare('SELECT * FROM audio_files WHERE id = ?').get(fileId) as
       | { filename: string }
       | undefined;
     if (file && !file.filename.startsWith('default-bell-')) {
       const fullPath = path.join(UPLOADS_DIR, path.basename(file.filename));
       if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
-      db.prepare('DELETE FROM audio_files WHERE id = ?').run(Number(req.params.id));
+      db.prepare('DELETE FROM audio_files WHERE id = ?').run(fileId);
+      void deleteAudioFileFromSupabase(fileId);
       broadcastAudioSync();
     }
     res.json({ ok: true });
@@ -875,10 +905,27 @@ export function createAdminRouter(
   router.put('/settings', (req, res) => {
     const db = getDbRef();
     const updates = req.body || {};
+    const bellKeys = new Set([
+      'exit_music_file_id',
+      'entry_music_file_id',
+      'music_volume',
+      'break_music_enabled',
+      'bell_playback_device',
+      'bell_volume',
+      'bells_enabled'
+    ]);
+    const syncedEntries: Array<{ key: string; value: string }> = [];
     for (const [k, v] of Object.entries(updates)) {
       if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-        setSetting(db, k, String(v));
+        const strVal = String(v);
+        setSetting(db, k, strVal);
+        if (bellKeys.has(k)) {
+          syncedEntries.push({ key: k, value: strVal });
+        }
       }
+    }
+    if (syncedEntries.length > 0) {
+      void syncBellSettingsToSupabase(syncedEntries);
     }
     broadcastDisplayUpdate();
     broadcastAudioSync();
