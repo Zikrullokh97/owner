@@ -414,42 +414,43 @@ export function computeSchoolDayStatus(params: {
   const windows: Array<{ st: number; et: number; lessonNumber: number; stStr: string; etStr: string }> = [];
   const seenKey = new Set<string>();
 
-  for (const e of entries) {
-    if (e.lesson_number < 1 || e.lesson_number > 6) continue;
-    if (e.status === 'cancelled') continue;
-    if (activeClassIds.size > 0 && !activeClassIds.has(e.class_id)) continue;
-    if (e.start_time && e.end_time) {
-      const st = timeToSeconds(e.start_time);
-      const et = timeToSeconds(e.end_time);
-      if (st > 0 && et > st) {
-        windows.push({ st, et, lessonNumber: e.lesson_number, stStr: e.start_time, etStr: e.end_time });
-        seenKey.add(`${e.class_id}_${e.lesson_number}`);
-      }
+  // Use approved Lesson Regulation (bell_schedules) for this shift as the authoritative school-wide timer source
+  for (const b of fallbackBellSchedules) {
+    if (b.shift !== activeShift || b.lesson_number < 1 || b.lesson_number > 6) continue;
+    const st = timeToSeconds(b.start_time);
+    const et = timeToSeconds(b.end_time);
+    if (st > 0 && et > st) {
+      windows.push({ st, et, lessonNumber: b.lesson_number, stStr: b.start_time, etStr: b.end_time });
     }
   }
 
-  for (const p of lessonPeriods) {
-    if (p.lesson_number < 1 || p.lesson_number > 6) continue;
-    if (activeClassIds.size > 0 && !activeClassIds.has(p.class_id)) continue;
-    const key = `${p.class_id}_${p.lesson_number}`;
-    if (seenKey.has(key)) continue;
-    if (p.start_time && p.end_time) {
-      const st = timeToSeconds(p.start_time);
-      const et = timeToSeconds(p.end_time);
-      if (st > 0 && et > st) {
-        windows.push({ st, et, lessonNumber: p.lesson_number, stStr: p.start_time, etStr: p.end_time });
-      }
-    }
-  }
-
-  // Fallback to bell schedules for this shift if no class-level periods exist
+  // Fallback to class-level entries / periods only if no regulation rows exist for this shift
   if (windows.length === 0) {
-    for (const b of fallbackBellSchedules) {
-      if (b.shift !== activeShift || b.lesson_number > 6) continue;
-      const st = timeToSeconds(b.start_time);
-      const et = timeToSeconds(b.end_time);
-      if (st > 0 && et > st) {
-        windows.push({ st, et, lessonNumber: b.lesson_number, stStr: b.start_time, etStr: b.end_time });
+    for (const e of entries) {
+      if (e.lesson_number < 1 || e.lesson_number > 6) continue;
+      if (e.status === 'cancelled') continue;
+      if (activeClassIds.size > 0 && !activeClassIds.has(e.class_id)) continue;
+      if (e.start_time && e.end_time) {
+        const st = timeToSeconds(e.start_time);
+        const et = timeToSeconds(e.end_time);
+        if (st > 0 && et > st) {
+          windows.push({ st, et, lessonNumber: e.lesson_number, stStr: e.start_time, etStr: e.end_time });
+          seenKey.add(`${e.class_id}_${e.lesson_number}`);
+        }
+      }
+    }
+
+    for (const p of lessonPeriods) {
+      if (p.lesson_number < 1 || p.lesson_number > 6) continue;
+      if (activeClassIds.size > 0 && !activeClassIds.has(p.class_id)) continue;
+      const key = `${p.class_id}_${p.lesson_number}`;
+      if (seenKey.has(key)) continue;
+      if (p.start_time && p.end_time) {
+        const st = timeToSeconds(p.start_time);
+        const et = timeToSeconds(p.end_time);
+        if (st > 0 && et > st) {
+          windows.push({ st, et, lessonNumber: p.lesson_number, stStr: p.start_time, etStr: p.end_time });
+        }
       }
     }
   }
@@ -808,7 +809,7 @@ export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: nu
     .all() as SimplePeriod[];
 
   const allBellSchedules = getBellSchedulesWithFiles(db);
-  const bellSchedules = allBellSchedules.filter(b => b.shift === activeShift && b.lesson_number <= 6);
+  const bellSchedules = allBellSchedules.filter(b => b.lesson_number <= 6 && b.enabled !== 0);
 
   // Compute earliest start across Shift 1 of this monitor so Shift 2 knows the school day already started
   const shift1Ids = new Set(monitorClasses.filter(c => c.shift === 1).map(c => c.id));

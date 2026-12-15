@@ -105,9 +105,11 @@ interface DisplayPayload {
     end_time: string;
   }>;
   bellSchedules: Array<{
+    shift?: number;
     lesson_number: number;
     start_time: string;
     end_time: string;
+    enabled?: number;
   }>;
   announcements: Array<{
     id: number;
@@ -556,36 +558,38 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     const windows: Array<{ st: number; et: number; lessonNumber: number; stStr: string; etStr: string }> = [];
     const seen = new Set<string>();
 
-    for (const e of data?.entries || []) {
-      if (e.lesson_number < 1 || e.lesson_number > 6 || e.status === 'cancelled') continue;
-      if (activeIds.size > 0 && !activeIds.has(e.class_id)) continue;
-      const st = toSec(e.start_time);
-      const et = toSec(e.end_time);
+    // Authoritative Lesson Regulation (bellSchedules) for the active shift first
+    for (const b of data?.bellSchedules || []) {
+      if (b.lesson_number < 1 || b.lesson_number > 6) continue;
+      if (b.shift !== undefined && b.shift !== liveActiveShift) continue;
+      const st = toSec(b.start_time);
+      const et = toSec(b.end_time);
       if (st > 0 && et > st) {
-        windows.push({ st, et, lessonNumber: e.lesson_number, stStr: e.start_time, etStr: e.end_time });
-        seen.add(`${e.class_id}_${e.lesson_number}`);
-      }
-    }
-
-    for (const p of data?.lessonPeriods || []) {
-      if (p.lesson_number < 1 || p.lesson_number > 6) continue;
-      if (activeIds.size > 0 && !activeIds.has(p.class_id)) continue;
-      const key = `${p.class_id}_${p.lesson_number}`;
-      if (seen.has(key)) continue;
-      const st = toSec(p.start_time);
-      const et = toSec(p.end_time);
-      if (st > 0 && et > st) {
-        windows.push({ st, et, lessonNumber: p.lesson_number, stStr: p.start_time, etStr: p.end_time });
+        windows.push({ st, et, lessonNumber: b.lesson_number, stStr: b.start_time, etStr: b.end_time });
       }
     }
 
     if (windows.length === 0) {
-      for (const b of data?.bellSchedules || []) {
-        if (b.lesson_number < 1 || b.lesson_number > 6) continue;
-        const st = toSec(b.start_time);
-        const et = toSec(b.end_time);
+      for (const e of data?.entries || []) {
+        if (e.lesson_number < 1 || e.lesson_number > 6 || e.status === 'cancelled') continue;
+        if (activeIds.size > 0 && !activeIds.has(e.class_id)) continue;
+        const st = toSec(e.start_time);
+        const et = toSec(e.end_time);
         if (st > 0 && et > st) {
-          windows.push({ st, et, lessonNumber: b.lesson_number, stStr: b.start_time, etStr: b.end_time });
+          windows.push({ st, et, lessonNumber: e.lesson_number, stStr: e.start_time, etStr: e.end_time });
+          seen.add(`${e.class_id}_${e.lesson_number}`);
+        }
+      }
+
+      for (const p of data?.lessonPeriods || []) {
+        if (p.lesson_number < 1 || p.lesson_number > 6) continue;
+        if (activeIds.size > 0 && !activeIds.has(p.class_id)) continue;
+        const key = `${p.class_id}_${p.lesson_number}`;
+        if (seen.has(key)) continue;
+        const st = toSec(p.start_time);
+        const et = toSec(p.end_time);
+        if (st > 0 && et > st) {
+          windows.push({ st, et, lessonNumber: p.lesson_number, stStr: p.start_time, etStr: p.end_time });
         }
       }
     }
@@ -743,6 +747,13 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     const nowSec = minuteBucket * 60;
 
     for (const lessonNum of SIX_LESSONS) {
+      const regBell = (data?.bellSchedules || []).find(
+        b => b.lesson_number === lessonNum && (b.shift === undefined || b.shift === liveActiveShift)
+      );
+      if (regBell?.start_time && regBell?.end_time) {
+        timesMap[lessonNum] = `${regBell.start_time}–${regBell.end_time}`;
+        continue;
+      }
       const freq = new Map<string, number>();
       for (const cls of visibleClasses) {
         const entry = entryMap.get(`${cls.id}_${lessonNum}`);
@@ -754,22 +765,15 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
           freq.set(key, (freq.get(key) || 0) + 1);
         }
       }
-      if (freq.size === 0) {
-        const bell = (data?.bellSchedules || []).find(b => b.lesson_number === lessonNum);
-        if (bell?.start_time && bell?.end_time) {
-          timesMap[lessonNum] = `${bell.start_time}–${bell.end_time}`;
+      let bestKey = '';
+      let bestCount = -1;
+      for (const [k, cnt] of freq.entries()) {
+        if (cnt > bestCount) {
+          bestCount = cnt;
+          bestKey = k;
         }
-      } else {
-        let bestKey = '';
-        let bestCount = -1;
-        for (const [k, cnt] of freq.entries()) {
-          if (cnt > bestCount) {
-            bestCount = cnt;
-            bestKey = k;
-          }
-        }
-        timesMap[lessonNum] = bestKey;
       }
+      timesMap[lessonNum] = bestKey;
     }
 
     if (!liveDayStatus.showActiveHighlights || visibleClasses.length === 0) {
@@ -836,13 +840,14 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     if (liveDayStatus.phase === 'break' && liveDayStatus.nextLessonStart) {
       const nextSt = toSec(liveDayStatus.nextLessonStart);
       let prevEnd = -1;
-      for (const e of data?.entries || []) {
-        const et = toSec(e.end_time);
+      for (const b of data?.bellSchedules || []) {
+        if (b.shift !== undefined && b.shift !== liveActiveShift) continue;
+        const et = toSec(b.end_time);
         if (et > 0 && et <= nowSec && et > prevEnd) prevEnd = et;
       }
       if (prevEnd < 0) {
-        for (const b of data?.bellSchedules || []) {
-          const et = toSec(b.end_time);
+        for (const e of data?.entries || []) {
+          const et = toSec(e.end_time);
           if (et > 0 && et <= nowSec && et > prevEnd) prevEnd = et;
         }
       }
