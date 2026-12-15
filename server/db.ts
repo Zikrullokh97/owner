@@ -627,6 +627,16 @@ const MIGRATIONS: Array<{ version: number; name: string; sql: string }> = [
       UPDATE bell_schedules SET start_time = '16:10', end_time = '16:50' WHERE shift = 2 AND lesson_number = 5;
       UPDATE bell_schedules SET start_time = '16:55', end_time = '17:35' WHERE shift = 2 AND lesson_number = 6;
     `
+  },
+  {
+    version: 12,
+    name: 'performance_indexes',
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_tt_day_shift_class_lesson ON timetable_entries(day_of_week, shift, class_id, lesson_number);
+      CREATE INDEX IF NOT EXISTS idx_lg_entry ON lesson_groups(timetable_entry_id);
+      CREATE INDEX IF NOT EXISTS idx_lp_class_lesson ON lesson_periods(class_id, lesson_number);
+      CREATE INDEX IF NOT EXISTS idx_classes_display ON classes(approved, is_individual, shift, grade);
+    `
   }
 ];
 

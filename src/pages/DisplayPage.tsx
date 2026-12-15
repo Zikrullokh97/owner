@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { io } from 'socket.io-client';
 import { Maximize2, Minimize2, Wifi, WifiOff, Clock, Megaphone, ChevronLeft, ChevronRight, Layers, Sun, Moon, Monitor, GraduationCap, AlertTriangle } from 'lucide-react';
 import { formatCountdown, getBishkekClientClock } from '../api';
+import { getCachedDisplayPayload, setCachedDisplayPayload } from '../idbCache';
 import { getDayName, t, type Lang } from '../i18n';
 
 interface LessonGroup {
@@ -242,9 +243,13 @@ interface AutoFitCellProps {
   mobileHeader?: string;
   baseSubjPx: number;
   baseTeacherPx: number;
+  layoutKey: string;
   isEmpty?: boolean;
   isMobile: boolean;
 }
+
+// Bounded cache (max 500 entries) so 24/7 displays never leak memory or re-measure identical cells
+const autoFitCache = new Map<string, { sPx: number; tPx: number; lh: number }>();
 
 const AutoFitLessonCell: React.FC<AutoFitCellProps> = React.memo(
   ({
@@ -256,13 +261,13 @@ const AutoFitLessonCell: React.FC<AutoFitCellProps> = React.memo(
     mobileHeader,
     baseSubjPx,
     baseTeacherPx,
+    layoutKey,
     isEmpty,
     isMobile
   }) => {
     const cellRef = useRef<HTMLDivElement | null>(null);
     const subjRef = useRef<HTMLDivElement | null>(null);
     const teacherRef = useRef<HTMLDivElement | null>(null);
-    const [fitTrigger, setFitTrigger] = useState(0);
 
     // Individualize starting font size by subject length (short stays big, long starts slightly tighter)
     const lenFactor =
@@ -273,6 +278,18 @@ const AutoFitLessonCell: React.FC<AutoFitCellProps> = React.memo(
       const cell = cellRef.current;
       const subjEl = subjRef.current;
       if (!cell || !subjEl || isEmpty || isMobile) return;
+
+      const cacheKey = `${subject}|${teacherText}|${layoutKey}|${startSubj}|${baseTeacherPx}`;
+      const cached = autoFitCache.get(cacheKey);
+      if (cached) {
+        subjEl.style.fontSize = `${cached.sPx}px`;
+        subjEl.style.lineHeight = String(cached.lh);
+        if (teacherRef.current) {
+          teacherRef.current.style.fontSize = `${cached.tPx}px`;
+          teacherRef.current.style.lineHeight = String(cached.lh);
+        }
+        return;
+      }
 
       let sPx = startSubj;
       let tPx = Math.max(10, Math.min(baseTeacherPx, Math.round(sPx * 0.8)));
@@ -305,15 +322,12 @@ const AutoFitLessonCell: React.FC<AutoFitCellProps> = React.memo(
         }
         guard++;
       }
-    }, [subject, teacherText, startSubj, baseTeacherPx, isEmpty, isMobile, fitTrigger]);
 
-    useEffect(() => {
-      const cell = cellRef.current;
-      if (!cell || typeof ResizeObserver === 'undefined') return;
-      const ro = new ResizeObserver(() => setFitTrigger(n => n + 1));
-      ro.observe(cell);
-      return () => ro.disconnect();
-    }, []);
+      if (autoFitCache.size >= 500) {
+        autoFitCache.clear();
+      }
+      autoFitCache.set(cacheKey, { sPx, tPx, lh });
+    }, [subject, teacherText, startSubj, baseTeacherPx, layoutKey, isEmpty, isMobile]);
 
     return (
       <div
@@ -420,21 +434,42 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     typeof window !== 'undefined' ? window.innerWidth : 1366
   );
 
-  const fetchDisplayData = async () => {
-    try {
-      const query = typeof window !== 'undefined' ? window.location.search : '';
-      const res = await fetch(`/api/public/display/${monitorNumber}${query}`);
-      if (!res.ok) return;
-      const json = (await res.json()) as DisplayPayload;
-      setData(json);
-      const offset = json.serverEpochMs - Date.now();
-      setClockOffsetMs(offset);
-      setClock(getBishkekClientClock(offset));
-      localStorage.setItem(cacheKey, JSON.stringify(json));
-    } catch {
-      // Keep cached data during network outage
-    }
+  const inFlightFetchRef = useRef<Promise<void> | null>(null);
+  const fetchDisplayData = () => {
+    if (inFlightFetchRef.current) return inFlightFetchRef.current;
+    const p = (async () => {
+      try {
+        const query = typeof window !== 'undefined' ? window.location.search : '';
+        const res = await fetch(`/api/public/display/${monitorNumber}${query}`);
+        if (!res.ok) return;
+        const json = (await res.json()) as DisplayPayload;
+        setData(json);
+        const offset = json.serverEpochMs - Date.now();
+        setClockOffsetMs(offset);
+        setClock(getBishkekClientClock(offset));
+        void setCachedDisplayPayload(monitorNumber, json);
+      } catch {
+        // Keep cached data during network outage
+      } finally {
+        inFlightFetchRef.current = null;
+      }
+    })();
+    inFlightFetchRef.current = p;
+    return p;
   };
+
+  // Hydrate immediately from IndexedDB on mount for instant offline/cold start
+  useEffect(() => {
+    let active = true;
+    getCachedDisplayPayload<DisplayPayload>(monitorNumber).then(cached => {
+      if (active && cached) {
+        setData(prev => prev || cached);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [monitorNumber]);
 
   useEffect(() => {
     fetchDisplayData();
@@ -443,7 +478,8 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionDelay: 2000,
-      reconnectionDelayMax: 10000
+      reconnectionDelayMax: 15000,
+      randomizationFactor: 0.4
     });
 
     socket.on('connect', () => {
@@ -522,14 +558,18 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     };
   }, []);
 
-  // Measure exact available table body height so no row is ever clipped or partially visible
+  // Single debounced (rAF) ResizeObserver on table body container (zero per-cell observers)
   useEffect(() => {
+    let rafId = 0;
     const updateSizes = () => {
-      setViewportHeight(window.innerHeight);
-      setViewportWidth(window.innerWidth);
-      if (tableBodyRef.current) {
-        setBodyHeight(tableBodyRef.current.clientHeight);
-      }
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        setViewportHeight(window.innerHeight);
+        setViewportWidth(window.innerWidth);
+        if (tableBodyRef.current) {
+          setBodyHeight(tableBodyRef.current.clientHeight);
+        }
+      });
     };
     updateSizes();
     window.addEventListener('resize', updateSizes);
@@ -538,6 +578,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       ro.observe(tableBodyRef.current);
     }
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('resize', updateSizes);
       ro?.disconnect();
     };
@@ -1553,6 +1594,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                             }
                             baseSubjPx={computedSubjPx}
                             baseTeacherPx={computedTeacherPx}
+                            layoutKey={`${Math.round(viewportWidth)}x${Math.round(bodyHeight)}_${visibleClasses.length}`}
                             isEmpty={!entry || !fullSubject}
                             isMobile={isMobile}
                           />

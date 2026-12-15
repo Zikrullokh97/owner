@@ -9,7 +9,7 @@ import { hashPassword, requireAdmin, requireSuperOrDirector, type AuthenticatedR
 import { BellEngine } from '../bellEngine.js';
 import { DB_PATH, UPLOADS_DIR } from '../config.js';
 import { getSetting, logActivity, reloadDb, setSetting } from '../db.js';
-import { computeShiftStatus, getBellSchedulesWithFiles } from '../scheduleHelper.js';
+import { computeShiftStatus, getBellSchedulesWithFiles, invalidateDisplayCache } from '../scheduleHelper.js';
 import { getBishkekNow } from '../timeUtils.js';
 import {
   deleteAudioFileFromSupabase,
@@ -59,6 +59,7 @@ export function createAdminRouter(
   router.use(requireAdmin);
 
   const broadcastDisplayUpdate = () => {
+    invalidateDisplayCache();
     io.to('displays').emit('display:refresh');
   };
   const broadcastAudioSync = () => {

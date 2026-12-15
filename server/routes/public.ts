@@ -46,7 +46,8 @@ export function createPublicRouter(db: CompatDatabase): Router {
       }
     }
 
-    const payload = buildMonitorDisplayPayload(db, monitorNumber, targetDate);
+    const hasCustomAt = typeof req.query.at === 'string' && req.query.at.trim().length > 0;
+    const payload = buildMonitorDisplayPayload(db, monitorNumber, targetDate, !hasCustomAt);
     if (!payload) {
       res.status(404).json({ error: 'Monitor not found' });
       return;

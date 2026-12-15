@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   LayoutDashboard,
@@ -26,16 +26,16 @@ import {
 } from 'lucide-react';
 import { apiFetch, getToken, setToken } from '../api';
 import { LANG_LABELS, t, type Lang } from '../i18n';
-import { DashboardTab } from '../components/admin/DashboardTab';
-import { TimetableTab } from '../components/admin/TimetableTab';
-import { PdfImportTab } from '../components/admin/PdfImportTab';
-import { ShiftsTab } from '../components/admin/ShiftsTab';
-import { SubstitutionsTab } from '../components/admin/SubstitutionsTab';
-import { BellsTab } from '../components/admin/BellsTab';
-import { RegulationTab } from '../components/admin/RegulationTab';
-import { DevicesTab } from '../components/admin/DevicesTab';
-import { ReportsTab } from '../components/admin/ReportsTab';
-import { SettingsTab } from '../components/admin/SettingsTab';
+const DashboardTab = lazy(() => import('../components/admin/DashboardTab').then(m => ({ default: m.DashboardTab })));
+const TimetableTab = lazy(() => import('../components/admin/TimetableTab').then(m => ({ default: m.TimetableTab })));
+const PdfImportTab = lazy(() => import('../components/admin/PdfImportTab').then(m => ({ default: m.PdfImportTab })));
+const ShiftsTab = lazy(() => import('../components/admin/ShiftsTab').then(m => ({ default: m.ShiftsTab })));
+const SubstitutionsTab = lazy(() => import('../components/admin/SubstitutionsTab').then(m => ({ default: m.SubstitutionsTab })));
+const BellsTab = lazy(() => import('../components/admin/BellsTab').then(m => ({ default: m.BellsTab })));
+const RegulationTab = lazy(() => import('../components/admin/RegulationTab').then(m => ({ default: m.RegulationTab })));
+const DevicesTab = lazy(() => import('../components/admin/DevicesTab').then(m => ({ default: m.DevicesTab })));
+const ReportsTab = lazy(() => import('../components/admin/ReportsTab').then(m => ({ default: m.ReportsTab })));
+const SettingsTab = lazy(() => import('../components/admin/SettingsTab').then(m => ({ default: m.SettingsTab })));
 
 type TabId =
   | 'dashboard'
@@ -335,19 +335,21 @@ export const AdminPage: React.FC = () => {
         </header>
 
         <main className="flex-1 p-4 md:p-6 overflow-y-auto">
-          {tab === 'dashboard' && <DashboardTab data={dashboardData} lang={lang} dark={dark} />}
-          {tab === 'timetable' && <TimetableTab lang={lang} dark={dark} initialSubTab="grid" />}
-          {tab === 'pdf_import' && <PdfImportTab lang={lang} dark={dark} />}
-          {tab === 'classes' && <TimetableTab lang={lang} dark={dark} initialSubTab="classes" />}
-          {tab === 'teachers' && <TimetableTab lang={lang} dark={dark} initialSubTab="teachers" />}
-          {tab === 'subjects' && <TimetableTab lang={lang} dark={dark} initialSubTab="subjects" />}
-          {tab === 'shifts' && <ShiftsTab lang={lang} dark={dark} />}
-          {tab === 'substitutions' && <SubstitutionsTab lang={lang} dark={dark} />}
-          {tab === 'bells' && <BellsTab lang={lang} dark={dark} />}
-          {tab === 'regulation' && <RegulationTab lang={lang} dark={dark} />}
-          {tab === 'devices' && <DevicesTab lang={lang} dark={dark} />}
-          {tab === 'reports' && <ReportsTab lang={lang} dark={dark} />}
-          {tab === 'settings' && <SettingsTab lang={lang} onLangChange={changeLang} dark={dark} />}
+          <Suspense fallback={<div className="p-6 text-sm opacity-70">Жүктөлүүдө...</div>}>
+            {tab === 'dashboard' && <DashboardTab data={dashboardData} lang={lang} dark={dark} />}
+            {tab === 'timetable' && <TimetableTab lang={lang} dark={dark} initialSubTab="grid" />}
+            {tab === 'pdf_import' && <PdfImportTab lang={lang} dark={dark} />}
+            {tab === 'classes' && <TimetableTab lang={lang} dark={dark} initialSubTab="classes" />}
+            {tab === 'teachers' && <TimetableTab lang={lang} dark={dark} initialSubTab="teachers" />}
+            {tab === 'subjects' && <TimetableTab lang={lang} dark={dark} initialSubTab="subjects" />}
+            {tab === 'shifts' && <ShiftsTab lang={lang} dark={dark} />}
+            {tab === 'substitutions' && <SubstitutionsTab lang={lang} dark={dark} />}
+            {tab === 'bells' && <BellsTab lang={lang} dark={dark} />}
+            {tab === 'regulation' && <RegulationTab lang={lang} dark={dark} />}
+            {tab === 'devices' && <DevicesTab lang={lang} dark={dark} />}
+            {tab === 'reports' && <ReportsTab lang={lang} dark={dark} />}
+            {tab === 'settings' && <SettingsTab lang={lang} onLangChange={changeLang} dark={dark} />}
+          </Suspense>
         </main>
       </div>
     </div>

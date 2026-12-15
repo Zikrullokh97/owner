@@ -17,6 +17,15 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist-client',
-    emptyOutDir: true
+    emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'react-vendor': ['react', 'react-dom'],
+          'socket-vendor': ['socket.io-client'],
+          'icons-vendor': ['lucide-react']
+        }
+      }
+    }
   }
 });

@@ -683,7 +683,29 @@ export function computeShiftStatus(db: CompatDatabase, date = new Date()): Shift
   };
 }
 
-export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: number, date = new Date()) {
+const displayPayloadCache = new Map<string, { expiresAt: number; payload: ReturnType<typeof computeMonitorDisplayPayload> }>();
+
+export function invalidateDisplayCache() {
+  displayPayloadCache.clear();
+}
+
+export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: number, date = new Date(), useCache = false) {
+  const nowCheck = getBishkekNow(date);
+  const cacheKey = `${monitorNumber}_${nowCheck.dateStr}_${nowCheck.hhmm}`;
+  if (useCache) {
+    const hit = displayPayloadCache.get(cacheKey);
+    if (hit && Date.now() < hit.expiresAt) {
+      return hit.payload;
+    }
+  }
+  const payload = computeMonitorDisplayPayload(db, monitorNumber, date);
+  if (useCache && payload) {
+    displayPayloadCache.set(cacheKey, { expiresAt: Date.now() + 4000, payload });
+  }
+  return payload;
+}
+
+function computeMonitorDisplayPayload(db: CompatDatabase, monitorNumber: number, date = new Date()) {
   const monitor = db
     .prepare('SELECT * FROM monitors WHERE monitor_number = ?')
     .get(monitorNumber) as Record<string, unknown> | undefined;
@@ -758,24 +780,27 @@ export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: nu
       ? 6
       : 1;
 
-  // Fetch lessons 1..6 only for standard display (7th lesson records stay untouched in SQLite!)
+  const monitorClassIds = monitorClasses.map(c => c.id);
+  const idPlaceholders = monitorClassIds.length > 0 ? monitorClassIds.map(() => '?').join(',') : '-1';
+
+  // Fetch lessons 1..6 only for classes on this monitor (eliminates unused school-wide rows)
   const entries = db
     .prepare(
       `SELECT t.id, t.class_id, t.day_of_week, t.shift, t.lesson_number, t.start_time, t.end_time,
-              t.status, t.note, t.is_flagged,
+              t.status, t.is_flagged,
               s.name AS subject_name, s.short_name AS subject_short, s.color AS subject_color,
-              tr.short_name AS teacher_short, tr.full_name AS teacher_name,
-              str.short_name AS sub_teacher_short, str.full_name AS sub_teacher_name,
-              r.name AS room_name
+              tr.short_name AS teacher_short,
+              str.short_name AS sub_teacher_short
        FROM timetable_entries t
        LEFT JOIN subjects s ON s.id = t.subject_id
        LEFT JOIN teachers tr ON tr.id = t.teacher_id
        LEFT JOIN teachers str ON str.id = t.substitute_teacher_id
-       LEFT JOIN classrooms r ON r.id = t.classroom_id
-       WHERE t.day_of_week = ? AND t.lesson_number BETWEEN 1 AND 6`
+       WHERE t.day_of_week = ? AND t.lesson_number BETWEEN 1 AND 6 AND t.class_id IN (${idPlaceholders})`
     )
-    .all(dayOfWeek) as Array<Record<string, unknown>>;
+    .all(dayOfWeek, ...monitorClassIds) as Array<Record<string, unknown>>;
 
+  const entryIds = entries.map(e => Number(e.id));
+  const entryPlaceholders = entryIds.length > 0 ? entryIds.map(() => '?').join(',') : '-1';
   const groupRows = db
     .prepare(
       `SELECT lg.timetable_entry_id, lg.group_number,
@@ -784,9 +809,10 @@ export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: nu
        FROM lesson_groups lg
        LEFT JOIN subjects s ON s.id = lg.subject_id
        LEFT JOIN teachers tr ON tr.id = lg.teacher_id
+       WHERE lg.timetable_entry_id IN (${entryPlaceholders})
        ORDER BY lg.group_number ASC, lg.id ASC`
     )
-    .all() as Array<{
+    .all(...entryIds) as Array<{
     timetable_entry_id: number;
     group_number: number;
     subject_name: string | null;
@@ -805,8 +831,12 @@ export function buildMonitorDisplayPayload(db: CompatDatabase, monitorNumber: nu
   }
 
   const lessonPeriods = db
-    .prepare('SELECT class_id, lesson_number, start_time, end_time FROM lesson_periods WHERE lesson_number BETWEEN 1 AND 6')
-    .all() as SimplePeriod[];
+    .prepare(
+      `SELECT class_id, lesson_number, start_time, end_time
+       FROM lesson_periods
+       WHERE lesson_number BETWEEN 1 AND 6 AND class_id IN (${idPlaceholders})`
+    )
+    .all(...monitorClassIds) as SimplePeriod[];
 
   const allBellSchedules = getBellSchedulesWithFiles(db);
   const bellSchedules = allBellSchedules.filter(b => b.lesson_number <= 6 && b.enabled !== 0);

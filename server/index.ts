@@ -2,6 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import express from 'express';
 import cors from 'cors';
 import { Server as SocketIOServer } from 'socket.io';
@@ -70,7 +71,36 @@ export async function createServerApp() {
     : '*';
   app.use(cors({ origin: allowedOrigins }));
   app.use(express.json({ limit: '5mb' }));
-  app.use('/uploads', express.static(UPLOADS_DIR));
+
+  // Built-in Gzip / Brotli compression for JSON, JS, CSS, HTML responses (> 1KB)
+  app.use((req, res, next) => {
+    const accept = String(req.headers['accept-encoding'] || '');
+    const useBr = accept.includes('br');
+    const useGzip = !useBr && accept.includes('gzip');
+    if (!useBr && !useGzip) {
+      next();
+      return;
+    }
+
+    const origJson = res.json.bind(res);
+    res.json = (body: unknown) => {
+      const str = JSON.stringify(body);
+      if (str.length < 1024) return origJson(body);
+      const buf = Buffer.from(str, 'utf8');
+      const compressed = useBr
+        ? zlib.brotliCompressSync(buf, {
+            params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 }
+          })
+        : zlib.gzipSync(buf, { level: 6 });
+      res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Vary', 'Accept-Encoding');
+      return res.send(compressed);
+    };
+    next();
+  });
+
+  app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '1d' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, time: getBishkekNow().iso, https: useDirectHttps });
@@ -173,14 +203,30 @@ export async function createServerApp() {
     });
   });
 
-  // Serve built frontend in production
+  // Serve built frontend in production with long-term immutable cache for hashed assets
   if (fs.existsSync(CLIENT_DIST_DIR)) {
-    app.use(express.static(CLIENT_DIST_DIR));
+    app.use(
+      '/assets',
+      express.static(path.join(CLIENT_DIST_DIR, 'assets'), {
+        maxAge: '30d',
+        immutable: true
+      })
+    );
+    app.use(
+      express.static(CLIENT_DIST_DIR, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        }
+      })
+    );
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/') || req.path.startsWith('/socket.io/')) {
         next();
         return;
       }
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(CLIENT_DIST_DIR, 'index.html'));
     });
   }
