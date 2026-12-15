@@ -9,26 +9,44 @@
 
 @keyframes pageFadeIn {
   from {
-    opacity: 0.35;
+    opacity: 0;
+    transform: translateX(18px);
   }
   to {
     opacity: 1;
+    transform: translateX(0);
   }
 }
 
 .animate-page-fade {
-  animation: pageFadeIn 320ms ease-out;
+  animation: pageFadeIn 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes pageProgressFill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.animate-page-progress {
+  transform-origin: left center;
+  animation-name: pageProgressFill;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
 }
 
 /* Smart Display CSS Variables: Light & Dark Modes (Apple UI / Material 3) */
 .tv-theme-light {
   --tv-bg: #F1F5F9;
   --tv-panel-bg: #FFFFFF;
-  --tv-panel-border: rgba(15, 23, 42, 0.06);
+  --tv-panel-border: rgba(15, 23, 42, 0.07);
   --tv-panel-shadow: 0 4px 20px -2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
   --tv-cell-bg: #FFFFFF;
   --tv-cell-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
-  --tv-cell-completed-bg: #F8FAFC;
+  --tv-cell-completed-bg: #F1F5F9;
   --tv-cell-active-bg: #DCFCE7;
   --tv-cell-active-border: #22C55E;
   --tv-cell-next-bg: #DBEAFE;
@@ -41,16 +59,16 @@
   --tv-break-border: #F59E0B;
   --tv-break-text: #B45309;
   --tv-text-primary: #0F172A;
-  --tv-text-secondary: #64748B;
+  --tv-text-secondary: #475569;
   --tv-active-text: #14532D;
   --tv-active-meta: #15803D;
   --tv-active-badge-bg: #22C55E;
   --tv-active-badge-text: #FFFFFF;
   --tv-next-badge-bg: #3B82F6;
   --tv-next-badge-text: #FFFFFF;
-  --tv-class-bg: #FFFFFF;
+  --tv-class-bg: #EFF6FF;
   --tv-pill-bg: #F1F5F9;
-  --tv-pill-border: rgba(15, 23, 42, 0.08);
+  --tv-pill-border: rgba(15, 23, 42, 0.09);
   --tv-progress-track: #E2E8F0;
 }
 
