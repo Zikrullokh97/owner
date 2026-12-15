@@ -13,6 +13,8 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -67,3 +69,15 @@ jobs:
           name: SmartSchool-Android-APKs
           path: dist-apk/*.apk
           retention-days: 30
+
+      - name: Publish GitHub Release with direct APK links
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete android-v1.0.0 --yes 2>/dev/null || true
+          gh release create android-v1.0.0 \
+            dist-apk/SmartSchool-Lite.apk \
+            dist-apk/SmartSchool-Standard.apk \
+            --target "${{ github.sha }}" \
+            --title "SmartSchool Android APK v1.0.0" \
+            --notes "Direct APK downloads for Android TV, TV Box, Tablet and Mobile (Android 5.0+)."
