@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { Maximize2, Minimize2, Wifi, WifiOff, Clock, Megaphone, ChevronLeft, ChevronRight, Layers, Sun, Moon, Monitor, GraduationCap, AlertTriangle } from 'lucide-react';
 import { formatCountdown, getBishkekClientClock } from '../api';
@@ -233,6 +233,125 @@ function toSec(hhmm: string): number {
 
 type ThemeMode = 'light' | 'dark' | 'auto';
 
+interface AutoFitCellProps {
+  cellClass: string;
+  subject: string;
+  subjectColorClass: string;
+  teacherText: string;
+  teacherColorClass: string;
+  mobileHeader?: string;
+  baseSubjPx: number;
+  baseTeacherPx: number;
+  isEmpty?: boolean;
+  isMobile: boolean;
+}
+
+const AutoFitLessonCell: React.FC<AutoFitCellProps> = React.memo(
+  ({
+    cellClass,
+    subject,
+    subjectColorClass,
+    teacherText,
+    teacherColorClass,
+    mobileHeader,
+    baseSubjPx,
+    baseTeacherPx,
+    isEmpty,
+    isMobile
+  }) => {
+    const cellRef = useRef<HTMLDivElement | null>(null);
+    const subjRef = useRef<HTMLDivElement | null>(null);
+    const teacherRef = useRef<HTMLDivElement | null>(null);
+    const [fitTrigger, setFitTrigger] = useState(0);
+
+    // Individualize starting font size by subject length (short stays big, long starts slightly tighter)
+    const lenFactor =
+      subject.length > 26 ? 0.84 : subject.length > 18 ? 0.92 : subject.length > 12 ? 0.96 : 1;
+    const startSubj = Math.max(11, Math.round(baseSubjPx * lenFactor));
+
+    useLayoutEffect(() => {
+      const cell = cellRef.current;
+      const subjEl = subjRef.current;
+      if (!cell || !subjEl || isEmpty || isMobile) return;
+
+      let sPx = startSubj;
+      let tPx = Math.max(10, Math.min(baseTeacherPx, Math.round(sPx * 0.8)));
+      let lh = 1.16;
+
+      subjEl.style.fontSize = `${sPx}px`;
+      subjEl.style.lineHeight = String(lh);
+      if (teacherRef.current) {
+        teacherRef.current.style.fontSize = `${tPx}px`;
+        teacherRef.current.style.lineHeight = String(lh);
+      }
+
+      // Shrink step-by-step until content fits cell clientHeight and clientWidth without clipping
+      let guard = 0;
+      while (guard < 20 && sPx > 10) {
+        const overflowH = cell.scrollHeight > cell.clientHeight + 1;
+        const overflowW =
+          cell.scrollWidth > cell.clientWidth + 1 ||
+          subjEl.scrollWidth > subjEl.clientWidth + 1 ||
+          (teacherRef.current ? teacherRef.current.scrollWidth > teacherRef.current.clientWidth + 1 : false);
+        if (!overflowH && !overflowW) break;
+        sPx -= 1;
+        tPx = Math.max(9, Math.round(sPx * 0.78));
+        lh = sPx <= 13 ? 1.06 : 1.12;
+        subjEl.style.fontSize = `${sPx}px`;
+        subjEl.style.lineHeight = String(lh);
+        if (teacherRef.current) {
+          teacherRef.current.style.fontSize = `${tPx}px`;
+          teacherRef.current.style.lineHeight = String(lh);
+        }
+        guard++;
+      }
+    }, [subject, teacherText, startSubj, baseTeacherPx, isEmpty, isMobile, fitTrigger]);
+
+    useEffect(() => {
+      const cell = cellRef.current;
+      if (!cell || typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(() => setFitTrigger(n => n + 1));
+      ro.observe(cell);
+      return () => ro.disconnect();
+    }, []);
+
+    return (
+      <div
+        ref={cellRef}
+        className={`rounded-[14px] px-2.5 py-1.5 flex flex-col justify-center gap-0.5 min-w-0 min-h-0 [box-shadow:var(--tv-cell-shadow)] tv-transition ${cellClass}`}
+      >
+        {mobileHeader && (
+          <div className="font-bold text-[var(--tv-text-secondary)] text-[11px] leading-tight mb-0.5">
+            {mobileHeader}
+          </div>
+        )}
+        {!isEmpty ? (
+          <>
+            <div
+              ref={subjRef}
+              className={`font-bold whitespace-normal break-words ${subjectColorClass}`}
+              style={{ fontSize: `${startSubj}px`, lineHeight: 1.16 }}
+            >
+              {subject}
+            </div>
+            {teacherText && (
+              <div
+                ref={teacherRef}
+                className={`whitespace-normal break-words ${teacherColorClass}`}
+                style={{ fontSize: `${Math.min(baseTeacherPx, Math.round(startSubj * 0.8))}px`, lineHeight: 1.14 }}
+              >
+                {teacherText}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="w-6 h-0.5 rounded-full bg-[var(--tv-text-secondary)]/30 mx-auto" />
+        )}
+      </div>
+    );
+  }
+);
+
 export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber }) => {
   const cacheKey = `edusphere_display_cache_${monitorNumber}`;
   const themeStorageKey = `edusphere_display_theme_${monitorNumber}`;
@@ -459,19 +578,18 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   const showTime = data?.monitor?.show_time !== 0;
   const fontSize = data?.monitor?.font_size || 'md';
 
-  // Safe max rows per page for 3-line cells (Subject + Time + Teacher with natural multiline wrapping)
+  // Smart Responsive Layout Engine: calculates how many class rows fit cleanly without clipping text
   const effectiveMaxRowsPerPage = useMemo(() => {
+    const colW = viewportWidth >= 768 ? Math.max(95, (viewportWidth - 130) / 6) : 260;
+    const narrowPenalty = colW < 155 ? 16 : colW < 200 ? 8 : 0;
     const isFullHd = viewportHeight >= 900;
-    const extraLines = (showTime ? 1 : 0) + (showTeacher ? 1 : 0);
-    const baseMinRow = isFullHd
-      ? 56 + extraLines * 11
-      : 48 + extraLines * 9;
-    const fontDelta = fontSize === 'lg' ? 8 : fontSize === 'sm' ? -6 : 0;
-    const minRowHeight = Math.max(46, baseMinRow + fontDelta);
-    const maxFitting = Math.max(4, Math.floor(bodyHeight / minRowHeight));
-    const configured = Math.max(4, Math.min(20, data?.monitor?.classes_per_page || 12));
+    const baseMinRow = (isFullHd ? 84 : 74) + (showTeacher ? 14 : 0) + narrowPenalty;
+    const fontDelta = fontSize === 'lg' ? 10 : fontSize === 'sm' ? -6 : 0;
+    const minRowHeight = Math.max(66, baseMinRow + fontDelta);
+    const maxFitting = Math.max(3, Math.floor(Math.max(240, bodyHeight - 8) / minRowHeight));
+    const configured = Math.max(3, Math.min(20, data?.monitor?.classes_per_page || 12));
     return Math.min(configured, maxFitting);
-  }, [bodyHeight, viewportHeight, showTeacher, showTime, fontSize, data?.monitor?.classes_per_page]);
+  }, [bodyHeight, viewportHeight, viewportWidth, showTeacher, fontSize, data?.monitor?.classes_per_page]);
 
   const configuredGradeGroups = useMemo(
     () => data?.gradeGroups || parseGradeGroups(data?.monitor?.grade_groups_json),
@@ -525,6 +643,17 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     }
     return map;
   }, [data?.lessonPeriods]);
+
+  // Authoritative Lesson Regulation map for the active shift (single source of truth for all lesson times)
+  const regMap = useMemo(() => {
+    const map = new Map<number, { start_time: string; end_time: string }>();
+    for (const b of data?.bellSchedules || []) {
+      if (b.lesson_number >= 1 && b.lesson_number <= 6 && (b.shift === undefined || b.shift === liveActiveShift)) {
+        map.set(b.lesson_number, { start_time: b.start_time, end_time: b.end_time });
+      }
+    }
+    return map;
+  }, [data?.bellSchedules, liveActiveShift]);
 
   // Real-time school day status computed every second from actual class lesson times
   const liveDayStatus = useMemo<SchoolDayStatus>(() => {
@@ -931,101 +1060,88 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
         resolvedTheme === 'dark' ? 'tv-theme-dark' : 'tv-theme-light'
       }`}
     >
-      {/* Top Smart School Header (compact ~15-18% height, school name never truncated) */}
-      <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between px-3 md:px-4 xl:px-5 py-2 rounded-[16px] bg-[var(--tv-panel-bg)] border border-[var(--tv-panel-border)] [box-shadow:var(--tv-panel-shadow)] shrink-0 gap-2 lg:gap-4 tv-transition">
-        <div className="flex items-center gap-2.5 md:gap-3 flex-1 min-w-0">
+      {/* Top Smart School Header (compact ~12-16% height, school name never truncated) */}
+      <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between px-3 md:px-4 xl:px-5 py-1.5 rounded-[14px] bg-[var(--tv-panel-bg)] border border-[var(--tv-panel-border)] [box-shadow:var(--tv-panel-shadow)] shrink-0 gap-1.5 lg:gap-3 tv-transition">
+        <div className="flex items-center gap-2.5 flex-1 min-w-0">
           <div className="flex items-center gap-1.5 shrink-0">
             <div
-              className="w-9 h-9 md:w-10 md:h-10 xl:w-11 xl:h-11 rounded-[12px] bg-[#2563EB] flex items-center justify-center text-white shadow-sm"
+              className="w-8 h-8 xl:w-10 xl:h-10 rounded-[12px] bg-[#2563EB] flex items-center justify-center text-white shadow-sm"
               title="Мектеп логотиби"
             >
-              <GraduationCap className="w-5 h-5 xl:w-6 xl:h-6" />
+              <GraduationCap className="w-4 h-4 xl:w-5 xl:h-5" />
             </div>
-            <div className="w-9 h-9 md:w-10 md:h-10 xl:w-11 xl:h-11 rounded-[12px] bg-[#3B82F6]/15 border border-[#3B82F6]/30 flex items-center justify-center font-extrabold text-sm md:text-base xl:text-lg text-[#3B82F6]">
+            <div className="w-8 h-8 xl:w-10 xl:h-10 rounded-[12px] bg-[#3B82F6]/15 border border-[#3B82F6]/30 flex items-center justify-center font-extrabold text-xs xl:text-base text-[#3B82F6]">
               #{monitorNumber}
             </div>
           </div>
           <div className="min-w-0 flex-1">
             <h1
-              className="font-extrabold tracking-tight text-[var(--tv-text-primary)] whitespace-normal break-words leading-[1.15]"
-              style={{ fontSize: 'clamp(13px, 1.35vw, 28px)' }}
+              className="font-extrabold tracking-tight text-[var(--tv-text-primary)] whitespace-normal break-words leading-[1.12]"
+              style={{ fontSize: 'clamp(13px, 1.3vw, 26px)' }}
             >
               {data?.schoolName || 'Гафур Гулям атындагы жалпы орто билим берүү мектеби'}
             </h1>
-            <div className="flex items-center gap-2 text-xs xl:text-sm text-[var(--tv-text-secondary)] mt-1 flex-wrap min-h-[26px]">
+            <div className="flex items-center gap-1.5 text-[11px] xl:text-xs text-[var(--tv-text-secondary)] mt-0.5 flex-wrap">
               <span className="font-semibold text-[var(--tv-text-primary)]">
-                {data?.monitor?.name || `Монитор №${monitorNumber}`}
-                {data?.monitor?.location ? ` (${data.monitor.location})` : ''}
+                {data?.monitor?.location || data?.monitor?.name || `Монитор №${monitorNumber}`}
               </span>
               <span>•</span>
-              <span className="px-2.5 py-0.5 rounded-lg bg-[var(--tv-pill-bg)] border border-[var(--tv-pill-border)] text-[var(--tv-text-primary)] font-bold tv-transition">
+              <span className="px-2 py-0.5 rounded-md bg-[var(--tv-pill-bg)] border border-[var(--tv-pill-border)] text-[var(--tv-text-primary)] font-bold">
                 {liveDayStatus.shiftLabel}
               </span>
-
-              {/* Live Status Badge: Сабак жүрүп жатат / ТАНАФФУС / Сабактар аяктады / Майрам */}
-              <span className={`inline-flex items-center gap-2 px-3 py-0.5 rounded-lg border font-extrabold tv-transition ${statusBadgeCls}`}>
-                {liveDayStatus.phase === 'in_lesson' && (
-                  <span className="w-2 h-2 rounded-full bg-[#22C55E] shrink-0" />
-                )}
-                {liveDayStatus.phase === 'break' && (
-                  <span className="w-2 h-2 rounded-full bg-[#F59E0B] shrink-0" />
-                )}
-                <span>
-                  {liveDayStatus.phase === 'break'
-                    ? 'ТАНАФФУС'
-                    : isLessonJustStarted
-                    ? 'Сабак башталды'
-                    : liveDayStatus.label}
-                </span>
-                {liveDayStatus.phase === 'in_lesson' && liveDayStatus.currentLesson && (
-                  <span className="font-mono">
-                    • {liveDayStatus.currentLesson}-сабак ({liveDayStatus.currentLessonStart}–{liveDayStatus.currentLessonEnd})
-                  </span>
-                )}
-                {liveDayStatus.phase === 'break' && (
-                  <span>
-                    {isPreLessonOneMinute
-                      ? '• Сабактын башталышына 1 мүнөт калды • Сабакка кириңиздер'
-                      : isBreakJustStarted
-                      ? '• Танапис башталды'
-                      : liveDayStatus.nextLesson && liveDayStatus.nextLessonStart
-                      ? `• Кийинки: ${liveDayStatus.nextLesson}-сабак (${liveDayStatus.nextLessonStart})`
-                      : ''}
-                  </span>
-                )}
-              </span>
-
               <span>•</span>
               <span className="font-bold text-[var(--tv-text-primary)]">
                 {getDayName(lang, data?.dayOfWeek || clock.dayOfWeek || 1)}
               </span>
 
-              {/* On weekends/holidays, allow 1-click live lesson highlight preview at current time */}
+              {currentPage && (
+                <>
+                  <span>•</span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--tv-cell-next-bg)] border border-[var(--tv-cell-next-border)] text-[var(--tv-text-primary)] font-extrabold">
+                    <Layers className="w-3 h-3 text-[#3B82F6] shrink-0" />
+                    {currentPage.groupLabel}
+                  </span>
+                </>
+              )}
+
+              {liveDayStatus.phase === 'in_lesson' && liveDayStatus.currentLesson && (
+                <>
+                  <span>•</span>
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-extrabold bg-[var(--tv-cell-active-bg)] border-[var(--tv-cell-active-border)] text-[var(--tv-active-text)]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                    {isLessonJustStarted ? 'Сабак башталды' : `${liveDayStatus.currentLesson}-сабак`}
+                  </span>
+                </>
+              )}
+
+              {liveDayStatus.phase !== 'in_lesson' && (
+                <>
+                  <span>•</span>
+                  <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-extrabold ${statusBadgeCls}`}>
+                    {liveDayStatus.phase === 'break' && <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B]" />}
+                    {liveDayStatus.phase === 'break'
+                      ? isPreLessonOneMinute
+                        ? 'ТАНАФФУС • Сабакка кириңиздер'
+                        : isBreakJustStarted
+                        ? 'ТАНАФФУС • Танапис башталды'
+                        : 'ТАНАФФУС'
+                      : liveDayStatus.label}
+                  </span>
+                </>
+              )}
+
               {(Boolean(data?.shiftStatus?.isHoliday) || Boolean(data?.dayOfWeek && clock.dayOfWeek !== data.dayOfWeek)) && (
                 <button
                   type="button"
                   onClick={() => setForceLiveHighlight(v => !v)}
-                  title="Учурдагы саат боюнча өтүлүп жаткан сабакты түс менен белгилеп көрсөтүү"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold cursor-pointer ${
                     forceLiveHighlight
                       ? 'bg-[var(--tv-cell-active-bg)] border-[var(--tv-cell-active-border)] text-[var(--tv-active-text)]'
-                      : 'bg-[var(--tv-pill-bg)] border-[var(--tv-pill-border)] text-[var(--tv-text-secondary)] hover:text-[var(--tv-text-primary)]'
+                      : 'bg-[var(--tv-pill-bg)] border-[var(--tv-pill-border)] text-[var(--tv-text-secondary)]'
                   }`}
                 >
-                  <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
                   {forceLiveHighlight ? 'Дем алыш режими' : 'Сабакты түс менен көрүү'}
                 </button>
-              )}
-
-              {/* Active Grade Group Badge */}
-              {currentPage && (
-                <>
-                  <span>•</span>
-                  <span className="inline-flex items-center justify-center gap-1.5 min-w-[120px] px-2.5 py-0.5 rounded-lg bg-[var(--tv-cell-next-bg)] border border-[var(--tv-cell-next-border)] text-[var(--tv-text-primary)] font-extrabold tv-transition">
-                    <Layers className="w-3.5 h-3.5 text-[#3B82F6] shrink-0" />
-                    {currentPage.groupLabel}
-                  </span>
-                </>
               )}
             </div>
           </div>
@@ -1238,15 +1354,25 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                     }`}
                   >
                     <div
-                      className={`font-extrabold flex items-center justify-center gap-1.5 leading-tight ${
+                      className={`font-extrabold flex items-center justify-center gap-1.5 leading-tight flex-wrap ${
                         colAllActive ? 'text-[var(--tv-active-text)]' : 'text-[var(--tv-text-primary)]'
                       }`}
                       style={{ fontSize: 'clamp(12px, 1vw, 20px)' }}
                     >
-                      {colAllActive && <span className="w-2 h-2 rounded-full bg-[#22C55E] shrink-0" />}
                       <span>
                         {lessonNum}-{t(lang, 'lesson')}
                       </span>
+                      {colAllActive && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--tv-active-badge-bg)] text-[var(--tv-active-badge-text)] text-[10px] font-extrabold leading-none">
+                          <span className="w-1.5 h-1.5 rounded-full bg-current" />
+                          Азыр
+                        </span>
+                      )}
+                      {colNext && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--tv-next-badge-bg)] text-[var(--tv-next-badge-text)] text-[10px] font-bold leading-none">
+                          Кийинки
+                        </span>
+                      )}
                     </div>
                     {showTime && colTime && (
                       <div
@@ -1288,9 +1414,10 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                     for (const l of SIX_LESSONS) {
                       const ent = entryMap.get(`${cls.id}_${l}`);
                       if (!ent || !ent.subject_name || ent.status === 'cancelled') continue;
+                      const reg = regMap.get(l);
                       const per = periodMap.get(`${cls.id}_${l}`);
-                      const st = toSec(ent.start_time || per?.start_time || '');
-                      const et = toSec(ent.end_time || per?.end_time || '');
+                      const st = toSec(reg?.start_time || ent.start_time || per?.start_time || '');
+                      const et = toSec(reg?.end_time || ent.end_time || per?.end_time || '');
                       if (st >= 0 && et > st && st > nowSec && st < nextUpcomingStartSec) {
                         nextUpcomingStartSec = st;
                         nextUpcomingLessonNum = l;
@@ -1304,7 +1431,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                       className={
                         isMobile
                           ? 'flex flex-col gap-2 p-2.5 rounded-[16px] bg-[var(--tv-pill-bg)]/60 border border-[var(--tv-panel-border)]'
-                          : 'grid gap-2 min-h-0 overflow-hidden'
+                          : 'grid gap-2 min-h-0'
                       }
                       style={isMobile ? undefined : tvGridColsStyle}
                     >
@@ -1321,11 +1448,12 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
 
                       {SIX_LESSONS.map(lessonNum => {
                         const entry = entryMap.get(`${cls.id}_${lessonNum}`);
+                        const reg = regMap.get(lessonNum);
                         const period = periodMap.get(`${cls.id}_${lessonNum}`);
-                        const startTime = entry?.start_time || period?.start_time || '';
-                        const endTime = entry?.end_time || period?.end_time || '';
+                        // Authoritative lesson time from approved Lesson Regulation (never mixed with stale PDF times)
+                        const startTime = reg?.start_time || entry?.start_time || period?.start_time || '';
+                        const endTime = reg?.end_time || entry?.end_time || period?.end_time || '';
 
-                        // Determine lesson status independently for this class: lessonStart <= currentTime < lessonEnd
                         const stSec = toSec(startTime);
                         const etSec = toSec(endTime);
                         const hasTime = stSec >= 0 && etSec > stSec;
@@ -1352,7 +1480,6 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                           hasTime &&
                           lessonNum === nextUpcomingLessonNum;
 
-                        // Color scheme using CSS variables + inset rings so cell dimensions NEVER change
                         let cellClass = 'bg-[var(--tv-cell-bg)]';
                         if (entry && entry.subject_name) {
                           if (entry.status === 'cancelled') {
@@ -1365,8 +1492,6 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                             cellClass = 'bg-[var(--tv-cell-completed-bg)]';
                           } else if (isNextUpcoming) {
                             cellClass = 'bg-[var(--tv-cell-next-bg)] ring-1 ring-inset ring-[var(--tv-cell-next-border)]';
-                          } else {
-                            cellClass = 'bg-[var(--tv-cell-bg)]';
                           }
                         }
 
@@ -1374,131 +1499,63 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                         const hasGroups = groups.length > 1;
                         const fullSubject = entry?.subject_name || '';
 
+                        const subjectColorClass =
+                          entry?.status === 'cancelled'
+                            ? 'line-through text-rose-500'
+                            : isActive
+                            ? 'text-[var(--tv-active-text)]'
+                            : entry?.status === 'substitution'
+                            ? 'text-amber-600'
+                            : isCompleted
+                            ? 'text-[var(--tv-text-secondary)]'
+                            : 'text-[var(--tv-text-primary)]';
+
+                        const teacherColorClass = isActive
+                          ? 'text-[var(--tv-active-meta)] font-semibold'
+                          : isCompleted
+                          ? 'text-[var(--tv-text-secondary)]/85'
+                          : 'text-[var(--tv-text-secondary)] font-medium';
+
+                        let teacherText = '';
+                        if (entry && fullSubject) {
+                          if (hasGroups) {
+                            teacherText = showTeacher
+                              ? groups
+                                  .map(g => `${g.group_number ? `${g.group_number}-топ: ` : ''}${g.teacher_short || ''}`)
+                                  .filter(Boolean)
+                                  .join(' • ')
+                              : groups
+                                  .map(g => (g.group_number ? `${g.group_number}-топ` : ''))
+                                  .filter(Boolean)
+                                  .join(' / ');
+                          } else if (showTeacher) {
+                            teacherText =
+                              entry.status === 'cancelled'
+                                ? t(lang, 'cancelled')
+                                : entry.status === 'substitution'
+                                ? `↻ ${entry.sub_teacher_short || entry.teacher_short || ''}`
+                                : entry.teacher_short || '';
+                          }
+                        }
+
                         return (
-                          <div
+                          <AutoFitLessonCell
                             key={lessonNum}
-                            className={`rounded-[14px] px-2.5 py-1.5 flex flex-col justify-center gap-0.5 min-w-0 min-h-0 overflow-hidden [box-shadow:var(--tv-cell-shadow)] tv-transition ${cellClass}`}
-                          >
-                            {isMobile && (
-                              <div
-                                className="font-bold text-[var(--tv-text-secondary)] uppercase tracking-wide"
-                                style={{ fontSize: `${Math.max(10, computedMetaPx - 1)}px` }}
-                              >
-                                {lessonNum}-{t(lang, 'lesson')}
-                              </div>
-                            )}
-                            {entry && fullSubject ? (
-                              <>
-                                {/* Line 1: Full Subject Name + Status Indicator */}
-                                <div className="flex items-start justify-between gap-1.5 min-w-0">
-                                  <div
-                                    className={`font-bold whitespace-normal break-words leading-[1.15] ${
-                                      entry.status === 'cancelled'
-                                        ? 'line-through text-rose-500'
-                                        : isActive
-                                        ? 'text-[var(--tv-active-text)]'
-                                        : entry.status === 'substitution'
-                                        ? 'text-amber-600'
-                                        : isCompleted
-                                        ? 'text-[var(--tv-text-secondary)]'
-                                        : 'text-[var(--tv-text-primary)]'
-                                    }`}
-                                    style={{ fontSize: `${computedSubjPx}px` }}
-                                  >
-                                    {fullSubject}
-                                  </div>
-                                  {isActive && (
-                                    <span
-                                      title="Сабак жүрүп жатат"
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--tv-active-badge-bg)] text-[var(--tv-active-badge-text)] text-[9px] xl:text-[10px] font-extrabold shrink-0 leading-none"
-                                    >
-                                      <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                                      Азыр
-                                    </span>
-                                  )}
-                                  {!isActive && isNextUpcoming && (
-                                    <span
-                                      title="Кийинки сабак"
-                                      className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[var(--tv-next-badge-bg)] text-[var(--tv-next-badge-text)] text-[9px] xl:text-[10px] font-bold shrink-0 leading-none"
-                                    >
-                                      Кийинки
-                                    </span>
-                                  )}
-                                </div>
-
-                                {/* Line 2: Only show time on card if on mobile OR if class time differs from column header */}
-                                {showTime && startTime && (isMobile || `${startTime}${endTime ? `–${endTime}` : ''}` !== columnTimes[lessonNum]) && (
-                                  <div
-                                    className={`font-mono leading-tight ${
-                                      isActive
-                                        ? 'text-[var(--tv-active-meta)] font-semibold'
-                                        : 'text-[var(--tv-text-secondary)]'
-                                    }`}
-                                    style={{ fontSize: `${computedMetaPx}px` }}
-                                  >
-                                    {startTime}
-                                    {endTime ? `–${endTime}` : ''}
-                                  </div>
-                                )}
-
-                                {/* Line 3: Teacher Name (larger readable font) */}
-                                {hasGroups ? (
-                                  showTeacher ? (
-                                    <div
-                                      className={`leading-tight whitespace-normal break-words ${
-                                        isActive
-                                          ? 'text-[var(--tv-active-meta)] font-semibold'
-                                          : isCompleted
-                                          ? 'text-[var(--tv-text-secondary)]/85'
-                                          : 'text-[var(--tv-text-secondary)] font-medium'
-                                      }`}
-                                      style={{ fontSize: `${computedTeacherPx}px` }}
-                                    >
-                                      {groups
-                                        .map(g => `${g.group_number ? `${g.group_number}-топ: ` : ''}${g.teacher_short || ''}`)
-                                        .filter(Boolean)
-                                        .join(' • ')}
-                                    </div>
-                                  ) : (
-                                    <div
-                                      className="text-[var(--tv-text-secondary)] leading-tight"
-                                      style={{ fontSize: `${computedMetaPx}px` }}
-                                    >
-                                      {groups
-                                        .map(g => (g.group_number ? `${g.group_number}-топ` : ''))
-                                        .filter(Boolean)
-                                        .join(' / ')}
-                                    </div>
-                                  )
-                                ) : (
-                                  showTeacher && (
-                                    <div
-                                      className={`leading-tight whitespace-normal break-words ${
-                                        isActive
-                                          ? 'text-[var(--tv-active-meta)] font-semibold'
-                                          : isCompleted
-                                          ? 'text-[var(--tv-text-secondary)]/85'
-                                          : 'text-[var(--tv-text-secondary)] font-medium'
-                                      }`}
-                                      style={{ fontSize: `${computedTeacherPx}px` }}
-                                    >
-                                      {entry.status === 'cancelled' ? (
-                                        <span className="text-rose-500 font-semibold">{t(lang, 'cancelled')}</span>
-                                      ) : entry.status === 'substitution' ? (
-                                        <span className="text-amber-600 font-medium">
-                                          ↻ {entry.sub_teacher_short || entry.teacher_short}
-                                        </span>
-                                      ) : (
-                                        entry.teacher_short
-                                      )}
-                                    </div>
-                                  )
-                                )}
-                              </>
-                            ) : (
-                              <span className="text-xs text-[var(--tv-text-secondary)]/50 text-center">—</span>
-                            )}
-                          </div>
+                            cellClass={cellClass}
+                            subject={fullSubject}
+                            subjectColorClass={subjectColorClass}
+                            teacherText={teacherText}
+                            teacherColorClass={teacherColorClass}
+                            mobileHeader={
+                              isMobile
+                                ? `${lessonNum}-${t(lang, 'lesson')}${startTime ? ` • ${startTime}${endTime ? `–${endTime}` : ''}` : ''}`
+                                : undefined
+                            }
+                            baseSubjPx={computedSubjPx}
+                            baseTeacherPx={computedTeacherPx}
+                            isEmpty={!entry || !fullSubject}
+                            isMobile={isMobile}
+                          />
                         );
                       })}
                       </div>
