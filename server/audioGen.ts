@@ -123,5 +123,84 @@ export function ensureDefaultAudioFiles(db: CompatDatabase): { startId: number; 
     endId = Number(res.lastInsertRowid);
   }
 
+  // Register official bundled MP3s (Exit 60s, Entry 60s, 07:55 Morning Anthem)
+  const sourceAudioDir = path.join(process.cwd(), 'data', 'source-audio');
+  const bundledTracks: Array<{
+    filename: string;
+    title: string;
+    category: 'bell_start' | 'bell_end' | 'announcement';
+    durationSec: number;
+    settingKey: string;
+  }> = [
+    {
+      filename: 'bell-exit-60s.mp3',
+      title: 'Чыгуу музыкасы (Сабак аяктады — 60 сек)',
+      category: 'bell_end',
+      durationSec: 60,
+      settingKey: 'exit_music_file_id'
+    },
+    {
+      filename: 'bell-entry-60s.mp3',
+      title: 'Кирүү музыкасы (Сабакка даярданыңыздар — 60 сек)',
+      category: 'bell_start',
+      durationSec: 60,
+      settingKey: 'entry_music_file_id'
+    },
+    {
+      filename: 'kyrgyzstan-anthem.mp3',
+      title: 'Кыргыз Республикасынын Гимни (07:55)',
+      category: 'announcement',
+      durationSec: 170,
+      settingKey: 'anthem_file_id'
+    }
+  ];
+
+  for (const track of bundledTracks) {
+    const srcPath = path.join(sourceAudioDir, track.filename);
+    const destPath = path.join(UPLOADS_DIR, track.filename);
+    if (fs.existsSync(srcPath) && !fs.existsSync(destPath)) {
+      fs.copyFileSync(srcPath, destPath);
+    }
+    if (!fs.existsSync(destPath)) continue;
+
+    let row = db
+      .prepare('SELECT id FROM audio_files WHERE filename = ?')
+      .get(track.filename) as { id: number } | undefined;
+
+    if (!row) {
+      const stat = fs.statSync(destPath);
+      const r = db
+        .prepare(
+          `INSERT INTO audio_files (name, original_name, filename, mime_type, size_bytes, category, duration_sec, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          track.title,
+          track.filename,
+          track.filename,
+          'audio/mpeg',
+          stat.size,
+          track.category,
+          track.durationSec,
+          getBishkekNow().iso
+        );
+      row = { id: Number(r.lastInsertRowid) };
+    }
+
+    // Set default setting if empty or unset
+    const curSetting = db.prepare('SELECT value FROM settings WHERE key = ?').get(track.settingKey) as
+      | { value: string }
+      | undefined;
+    if (!curSetting || !curSetting.value) {
+      db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(
+        track.settingKey,
+        String(row.id)
+      );
+    }
+  }
+
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('anthem_time', '07:55')").run();
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('anthem_enabled', '1')").run();
+
   return { startId, endId };
 }

@@ -49,6 +49,9 @@ export const RegulationTab: React.FC<{ lang: Lang; dark: boolean }> = ({ dark })
   const [files, setFiles] = useState<AudioFile[]>([]);
   const [exitMusicId, setExitMusicId] = useState('');
   const [entryMusicId, setEntryMusicId] = useState('');
+  const [anthemFileId, setAnthemFileId] = useState('');
+  const [anthemTime, setAnthemTime] = useState('07:55');
+  const [anthemEnabled, setAnthemEnabled] = useState(true);
   const [musicVolume, setMusicVolume] = useState(85);
   const [statusMsg, setStatusMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
@@ -65,6 +68,9 @@ export const RegulationTab: React.FC<{ lang: Lang; dark: boolean }> = ({ dark })
       setFiles(audioFiles);
       setExitMusicId(settings.exit_music_file_id || '');
       setEntryMusicId(settings.entry_music_file_id || '');
+      setAnthemFileId(settings.anthem_file_id || '');
+      setAnthemTime(settings.anthem_time || '07:55');
+      setAnthemEnabled(settings.anthem_enabled !== '0');
       setMusicVolume(Number(settings.music_volume || settings.bell_volume || '85'));
     } catch (err) {
       setErrMsg((err as Error).message);
@@ -156,6 +162,9 @@ export const RegulationTab: React.FC<{ lang: Lang; dark: boolean }> = ({ dark })
           body: JSON.stringify({
             exit_music_file_id: exitMusicId,
             entry_music_file_id: entryMusicId,
+            anthem_file_id: anthemFileId,
+            anthem_time: anthemTime,
+            anthem_enabled: anthemEnabled ? '1' : '0',
             music_volume: musicVolume,
             break_music_enabled: '1'
           })
@@ -468,7 +477,7 @@ export const RegulationTab: React.FC<{ lang: Lang; dark: boolean }> = ({ dark })
           <Music className="w-4 h-4 text-emerald-500" />
           Коңгуроо жана 60 сек танапис музыкасы
         </h3>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-end">
           <label className="block space-y-1 text-xs font-bold">
             <span>Чыгуу музыкасы (60 сек):</span>
             <div className="flex gap-1.5">
@@ -484,7 +493,7 @@ export const RegulationTab: React.FC<{ lang: Lang; dark: boolean }> = ({ dark })
               </select>
               <button
                 type="button"
-                onClick={() => previewSound(exitMusicId, '/uploads/default-bell-end.wav')}
+                onClick={() => previewSound(exitMusicId, '/uploads/bell-exit-60s.mp3')}
                 className="px-2.5 py-2 rounded-xl bg-blue-600 text-white cursor-pointer"
                 title="Угуу"
               >
@@ -508,7 +517,7 @@ export const RegulationTab: React.FC<{ lang: Lang; dark: boolean }> = ({ dark })
               </select>
               <button
                 type="button"
-                onClick={() => previewSound(entryMusicId, '/uploads/default-bell-start.wav')}
+                onClick={() => previewSound(entryMusicId, '/uploads/bell-entry-60s.mp3')}
                 className="px-2.5 py-2 rounded-xl bg-blue-600 text-white cursor-pointer"
                 title="Угуу"
               >
@@ -516,6 +525,46 @@ export const RegulationTab: React.FC<{ lang: Lang; dark: boolean }> = ({ dark })
               </button>
             </div>
           </label>
+
+          <div className="block space-y-1 text-xs font-bold">
+            <div className="flex items-center justify-between gap-2">
+              <span>Эртең мененки Гимн:</span>
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={anthemEnabled}
+                  onChange={e => setAnthemEnabled(e.target.checked)}
+                />
+                <span>Күйүк</span>
+              </label>
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="time"
+                value={anthemTime}
+                onChange={e => setAnthemTime(e.target.value)}
+                className={`w-24 px-2 py-2 rounded-xl border font-mono text-xs ${inputCls}`}
+              />
+              <select
+                value={anthemFileId}
+                onChange={e => setAnthemFileId(e.target.value)}
+                className={`flex-1 min-w-0 px-2 py-2 rounded-xl border text-xs ${inputCls}`}
+              >
+                <option value="">КР Гимни (07:55)</option>
+                {files.map(f => (
+                  <option key={f.id} value={String(f.id)}>{f.name}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => previewSound(anthemFileId, '/uploads/kyrgyzstan-anthem.mp3')}
+                className="px-2.5 py-2 rounded-xl bg-blue-600 text-white cursor-pointer shrink-0"
+                title="Угуу"
+              >
+                <Play className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
 
           <label className="block space-y-1 text-xs font-bold">
             <span className="flex items-center gap-1.5">

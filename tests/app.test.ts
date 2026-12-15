@@ -737,21 +737,29 @@ test('EduSphere End-to-End Integration Suite', async t => {
       d1StoppedEntry = true;
     });
 
+    // 0. Morning National Anthem at 07:55:00 -> plays once on designated display_1
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T07:55:00+06:00')), 1);
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T07:55:05+06:00')), 0);
+    await new Promise(r => setTimeout(r, 80));
+    assert.equal(d1Events.length, 1);
+    assert.equal(d1Events[0].musicPhase, 'anthem');
+    assert.equal(d2Events.length, 0);
+
     // 1. Lesson 2 ends at 09:35:00 on Friday 2026-11-27 -> 60s Exit Music on designated display_1 ONLY
     assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:35:00+06:00')), 1);
     assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:35:05+06:00')), 0);
     await new Promise(r => setTimeout(r, 80));
-    assert.equal(d1Events.length, 1);
-    assert.equal(d1Events[0].musicPhase, 'exit_music');
-    assert.equal(d1Events[0].maxDurationSec, 60);
+    assert.equal(d1Events.length, 2);
+    assert.equal(d1Events[1].musicPhase, 'exit_music');
+    assert.equal(d1Events[1].maxDurationSec, 60);
     assert.equal(d2Events.length, 0, 'Non-designated display_2 must NOT play duplicate music');
 
     // 2. 60s before Lesson 3 starts (09:39:00 for 09:40:00 under official regulation) -> 60s Entry Music on display_1 ONLY
     assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:39:00+06:00')), 1);
     await new Promise(r => setTimeout(r, 80));
-    assert.equal(d1Events.length, 2);
-    assert.equal(d1Events[1].musicPhase, 'entry_music');
-    assert.equal(d1Events[1].maxDurationSec, 60);
+    assert.equal(d1Events.length, 3);
+    assert.equal(d1Events[2].musicPhase, 'entry_music');
+    assert.equal(d1Events[2].maxDurationSec, 60);
     assert.equal(d2Events.length, 0);
 
     // 3. Lesson 3 starts at 09:40:00 -> stops entry_music immediately

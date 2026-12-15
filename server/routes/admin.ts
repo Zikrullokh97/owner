@@ -950,6 +950,9 @@ export function createAdminRouter(
     const bellKeys = new Set([
       'exit_music_file_id',
       'entry_music_file_id',
+      'anthem_file_id',
+      'anthem_time',
+      'anthem_enabled',
       'music_volume',
       'break_music_enabled',
       'bell_playback_device',

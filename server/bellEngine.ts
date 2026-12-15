@@ -160,6 +160,35 @@ export class BellEngine {
       const breakMusicEnabled = getSetting(this.db, 'break_music_enabled', '1') === '1';
       const exitMusicSettingId = getSetting(this.db, 'exit_music_file_id', '');
       const entryMusicSettingId = getSetting(this.db, 'entry_music_file_id', '');
+      const anthemEnabled = getSetting(this.db, 'anthem_enabled', '1') === '1';
+      const anthemTime = getSetting(this.db, 'anthem_time', '07:55');
+      const anthemFileSettingId = getSetting(this.db, 'anthem_file_id', '');
+
+      // 0. Morning National Anthem at 07:55 on school days
+      if (anthemEnabled && anthemTime && now.hhmm === anthemTime) {
+        const holiday = isHolidayForShift(this.db, now.dateStr, now.dayOfWeek, 1);
+        if (!holiday.holiday) {
+          const anthemAudio = this.resolveAudioFile(
+            anthemFileSettingId,
+            null,
+            'kyrgyzstan-anthem.mp3'
+          );
+          if (
+            this.fireScheduledBell(
+              now.dateStr,
+              1,
+              0,
+              'start',
+              anthemTime,
+              anthemAudio.id,
+              anthemAudio.filename,
+              { durationSec: 180, musicPhase: 'anthem', execKeySuffix: 'anthem' }
+            )
+          ) {
+            firedCount++;
+          }
+        }
+      }
 
       const schedules = getBellSchedulesWithFiles(this.db);
       const activeRows = schedules.filter(row => {
@@ -257,7 +286,7 @@ export class BellEngine {
     scheduledTime: string,
     audioFileId: number | null,
     filename: string | null,
-    opts?: { durationSec?: number; musicPhase?: 'start' | 'end' | 'exit_music' | 'entry_music'; execKeySuffix?: string }
+    opts?: { durationSec?: number; musicPhase?: 'start' | 'end' | 'exit_music' | 'entry_music' | 'anthem'; execKeySuffix?: string }
   ): boolean {
     const suffix = opts?.execKeySuffix || bellType;
     const execKey = `${dateStr}_shift${shift}_lesson${lessonNumber}_${suffix}`;
@@ -309,7 +338,10 @@ export class BellEngine {
       return false;
     }
 
-    const isMusicPhase = opts?.musicPhase === 'exit_music' || opts?.musicPhase === 'entry_music';
+    const isMusicPhase =
+      opts?.musicPhase === 'exit_music' ||
+      opts?.musicPhase === 'entry_music' ||
+      opts?.musicPhase === 'anthem';
     const globalVol = Number(getSetting(this.db, isMusicPhase ? 'music_volume' : 'bell_volume', '85'));
     const globalDur = opts?.durationSec ?? Number(getSetting(this.db, 'bell_max_duration_sec', '10'));
     const soundUrl = filename ? `/uploads/${filename}` : `/uploads/default-bell-${bellType}.wav`;
@@ -324,7 +356,7 @@ export class BellEngine {
         musicPhase,
         soundUrl,
         volume: isMusicPhase ? globalVol : (dev.volume ?? globalVol),
-        maxDurationSec: isMusicPhase ? 60 : (dev.max_duration_sec ?? globalDur),
+        maxDurationSec: opts?.durationSec ?? (isMusicPhase ? 60 : (dev.max_duration_sec ?? globalDur)),
         triggeredBy: 'scheduler',
         timestamp: nowIso
       });

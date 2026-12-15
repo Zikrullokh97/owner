@@ -9,7 +9,7 @@ interface BellTriggerPayload {
   maxDurationSec?: number;
   lessonNumber?: number;
   bellType?: string;
-  musicPhase?: 'start' | 'end' | 'exit_music' | 'entry_music';
+  musicPhase?: 'start' | 'end' | 'exit_music' | 'entry_music' | 'anthem';
 }
 
 interface PersistedMusicState {
@@ -18,7 +18,7 @@ interface PersistedMusicState {
   startedAtMs: number;
   durationSec: number;
   volume: number;
-  musicPhase: 'start' | 'end' | 'exit_music' | 'entry_music';
+  musicPhase: 'start' | 'end' | 'exit_music' | 'entry_music' | 'anthem';
   label: string;
 }
 
@@ -131,18 +131,22 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
     // Prevent overlap: always stop any currently playing bell/music first
     stopPlayback();
 
-    const isMusic = payload.musicPhase === 'exit_music' || payload.musicPhase === 'entry_music';
-    const totalDurSec = isMusic ? 60 : Math.max(1, payload.maxDurationSec ?? 10);
+    const isBreakMusic = payload.musicPhase === 'exit_music' || payload.musicPhase === 'entry_music';
+    const isAnthem = payload.musicPhase === 'anthem';
+    const isTimedLong = isBreakMusic || isAnthem;
+    const totalDurSec = isBreakMusic ? 60 : isAnthem ? (payload.maxDurationSec ?? 180) : Math.max(1, payload.maxDurationSec ?? 10);
     const remainingSec = Math.max(1, totalDurSec - resumeElapsedSec);
 
     const audio = audioElRef.current || new Audio();
     audioElRef.current = audio;
     audio.src = payload.soundUrl;
-    audio.loop = isMusic;
+    audio.loop = isBreakMusic;
     audio.volume = Math.max(0, Math.min(1, (payload.volume ?? 85) / 100));
 
     const label =
-      payload.musicPhase === 'exit_music'
+      payload.musicPhase === 'anthem'
+        ? '🇰🇬 Кыргыз Республикасынын Гимни (07:55)'
+        : payload.musicPhase === 'exit_music'
         ? '🎵 Танапис башталды — чыгуу музыкасы (60 сек)'
         : payload.musicPhase === 'entry_music'
         ? '🎵 Сабакка кириңиздер — кирүү музыкасы (60 сек)'
@@ -166,7 +170,7 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
       setNeedsTapPrompt(false);
       setAudioUnlocked(true);
 
-      if (isMusic && payload.execKey) {
+      if (isTimedLong && payload.execKey) {
         const state: PersistedMusicState = {
           execKey: payload.execKey,
           soundUrl: payload.soundUrl,
