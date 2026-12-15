@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="dark_bg">#0B1120</color>
+    <color name="dark_surface">#151F32</color>
+    <color name="dark_text_primary">#F8FAFC</color>
+    <color name="dark_text_secondary">#94A3B8</color>
+    <color name="light_bg">#F1F5F9</color>
+    <color name="light_surface">#FFFFFF</color>
+    <color name="light_text_primary">#0F172A</color>
+    <color name="light_text_secondary">#64748B</color>
+    <color name="accent_blue">#3B82F6</color>
+    <color name="active_green">#10B981</color>
+    <color name="break_amber">#F59E0B</color>
+</resources>

@@ -637,6 +637,21 @@ const MIGRATIONS: Array<{ version: number; name: string; sql: string }> = [
       CREATE INDEX IF NOT EXISTS idx_lp_class_lesson ON lesson_periods(class_id, lesson_number);
       CREATE INDEX IF NOT EXISTS idx_classes_display ON classes(approved, is_individual, shift, grade);
     `
+  },
+  {
+    version: 13,
+    name: 'android_monitor_pairing_fields',
+    sql: `
+      ALTER TABLE monitors ADD COLUMN pairing_code TEXT NOT NULL DEFAULT '';
+      ALTER TABLE monitors ADD COLUMN device_name TEXT NOT NULL DEFAULT '';
+      ALTER TABLE monitors ADD COLUMN apk_version TEXT NOT NULL DEFAULT '';
+      ALTER TABLE monitors ADD COLUMN android_version TEXT NOT NULL DEFAULT '';
+      ALTER TABLE monitors ADD COLUMN theme_mode TEXT NOT NULL DEFAULT 'auto';
+      ALTER TABLE monitors ADD COLUMN volume INTEGER NOT NULL DEFAULT 85;
+      ALTER TABLE monitors ADD COLUMN is_bell_speaker INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE monitors ADD COLUMN approved INTEGER NOT NULL DEFAULT 1;
+      UPDATE monitors SET is_bell_speaker = 1 WHERE monitor_number = 1;
+    `
   }
 ];
 

@@ -1,0 +1,67 @@
+name: Build Android SmartSchool APKs
+
+on:
+  push:
+    branches:
+      - codex/documents
+      - main
+    paths:
+      - "android/**"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Generate release keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore "${{ runner.temp }}/smartschool-release.jks" \
+            -alias smartschool \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass edusphere2026 \
+            -keypass edusphere2026 \
+            -dname "CN=EduSphere Smart School, OU=IT, O=Gafur Gulyam School, L=Bishkek, C=KG"
+
+      - name: Build Lite & Standard Release APKs
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/smartschool-release.jks
+          ANDROID_KEYSTORE_PASS: edusphere2026
+          ANDROID_KEY_ALIAS: smartschool
+          ANDROID_KEY_PASS: edusphere2026
+        run: gradle assembleLiteRelease assembleStandardRelease --no-daemon
+
+      - name: Prepare APK artifacts
+        run: |
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/lite/release/app-lite-release.apk dist-apk/SmartSchool-Lite.apk
+          cp android/app/build/outputs/apk/standard/release/app-standard-release.apk dist-apk/SmartSchool-Standard.apk
+          ls -lh dist-apk/
+
+      - name: Upload SmartSchool APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartSchool-Android-APKs
+          path: dist-apk/*.apk
+          retention-days: 30

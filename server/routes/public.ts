@@ -56,6 +56,106 @@ export function createPublicRouter(db: CompatDatabase): Router {
     res.json(payload);
   });
 
+  // Android APK pairing & telemetry endpoints
+  router.post('/display/:monitorNumber/pair', (req, res) => {
+    const monitorNumber = Number(req.params.monitorNumber);
+    if (!Number.isInteger(monitorNumber) || monitorNumber < 1) {
+      res.status(400).json({ error: 'Invalid monitor number' });
+      return;
+    }
+    const {
+      monitorName,
+      location,
+      pairingCode = '',
+      deviceName = '',
+      apkVersion = '1.0.0',
+      androidVersion = '',
+      themeMode = 'auto',
+      volume = 85
+    } = req.body || {};
+
+    const existing = db
+      .prepare('SELECT id, pairing_code FROM monitors WHERE monitor_number = ?')
+      .get(monitorNumber) as { id: number; pairing_code: string } | undefined;
+
+    if (existing) {
+      if (existing.pairing_code && pairingCode && existing.pairing_code !== String(pairingCode)) {
+        res.status(403).json({ error: 'Invalid pairing code' });
+        return;
+      }
+      db.prepare(
+        `UPDATE monitors
+         SET name = COALESCE(NULLIF(?, ''), name),
+             location = COALESCE(NULLIF(?, ''), location),
+             device_name = ?,
+             apk_version = ?,
+             android_version = ?,
+             theme_mode = ?,
+             volume = ?,
+             online = 1,
+             last_seen_at = ?
+         WHERE monitor_number = ?`
+      ).run(
+        String(monitorName || ''),
+        String(location || ''),
+        String(deviceName),
+        String(apkVersion),
+        String(androidVersion),
+        String(themeMode),
+        Math.max(0, Math.min(100, Number(volume) || 85)),
+        getBishkekNow().iso,
+        monitorNumber
+      );
+    } else {
+      db.prepare(
+        `INSERT INTO monitors
+         (monitor_number, name, location, resolution, classes_per_page, page_interval_sec, shift_mode, display_mode, grade_min, grade_max, font_size, show_teacher, show_time, enabled, online, last_seen_at, pairing_code, device_name, apk_version, android_version, theme_mode, volume, approved)
+         VALUES (?, ?, ?, '1920x1080', 12, 8, 'auto', 'all', 1, 11, 'md', 1, 1, 1, 1, ?, ?, ?, ?, ?, ?, ?, 0)`
+      ).run(
+        monitorNumber,
+        String(monitorName || `Монитор №${monitorNumber}`),
+        String(location || ''),
+        getBishkekNow().iso,
+        String(pairingCode),
+        String(deviceName),
+        String(apkVersion),
+        String(androidVersion),
+        String(themeMode),
+        Math.max(0, Math.min(100, Number(volume) || 85))
+      );
+    }
+    res.json({ ok: true, monitorNumber, latestApkVersion: '1.0.0' });
+  });
+
+  router.post('/display/:monitorNumber/heartbeat', (req, res) => {
+    const monitorNumber = Number(req.params.monitorNumber);
+    if (!Number.isInteger(monitorNumber) || monitorNumber < 1) {
+      res.status(400).json({ error: 'Invalid monitor number' });
+      return;
+    }
+    const { apkVersion = '', androidVersion = '', deviceName = '' } = req.body || {};
+    db.prepare(
+      `UPDATE monitors
+       SET online = 1,
+           last_seen_at = ?,
+           apk_version = COALESCE(NULLIF(?, ''), apk_version),
+           android_version = COALESCE(NULLIF(?, ''), android_version),
+           device_name = COALESCE(NULLIF(?, ''), device_name)
+       WHERE monitor_number = ?`
+    ).run(getBishkekNow().iso, String(apkVersion), String(androidVersion), String(deviceName), monitorNumber);
+
+    const mon = db
+      .prepare('SELECT theme_mode, volume, page_interval_sec, shift_mode, is_bell_speaker, approved FROM monitors WHERE monitor_number = ?')
+      .get(monitorNumber) as Record<string, unknown> | undefined;
+
+    res.json({
+      ok: true,
+      serverEpochMs: Date.now(),
+      latestApkVersion: '1.0.0',
+      monitor: mon || null
+    });
+  });
+
   // Read-only public audio client endpoint for /audio/1, /audio/2
   router.get('/audio/:deviceNumber', (req, res) => {
     const deviceNumber = Number(req.params.deviceNumber);

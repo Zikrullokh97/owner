@@ -1,0 +1,3 @@
+-keepattributes SourceFile,LineNumberTable
+-keep class com.edusphere.smartschool.** { *; }
+-dontwarn org.json.**

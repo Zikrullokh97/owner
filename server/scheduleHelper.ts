@@ -878,10 +878,31 @@ function computeMonitorDisplayPayload(db: CompatDatabase, monitorNumber: number,
 
   const baseStatus = computeShiftStatus(db, date);
 
+  const exitMusicId = getSetting(db, 'exit_music_file_id', '');
+  const entryMusicId = getSetting(db, 'entry_music_file_id', '');
+  const anthemFileId = getSetting(db, 'anthem_file_id', '');
+  const resolveUrlById = (idRaw: string, fallbackFile: string) => {
+    if (idRaw && Number(idRaw) > 0) {
+      const f = db.prepare('SELECT filename FROM audio_files WHERE id = ?').get(Number(idRaw)) as { filename: string } | undefined;
+      if (f?.filename) return `/uploads/${f.filename}`;
+    }
+    return `/uploads/${fallbackFile}`;
+  };
+
   return {
     schoolName: getSetting(db, 'school_name', 'Гафур Гулям атындагы жалпы орто билим берүү мектеби'),
     defaultLanguage: getSetting(db, 'default_language', 'ky'),
     shiftSwitchTime,
+    audioConfig: {
+      bellPlaybackDevice: getSetting(db, 'bell_playback_device', 'display_1'),
+      musicVolume: Number(getSetting(db, 'music_volume', '85')),
+      breakMusicEnabled: getSetting(db, 'break_music_enabled', '1') === '1',
+      anthemEnabled: getSetting(db, 'anthem_enabled', '1') === '1',
+      anthemTime: getSetting(db, 'anthem_time', '07:55'),
+      exitMusicUrl: resolveUrlById(exitMusicId, 'bell-exit-60s.mp3'),
+      entryMusicUrl: resolveUrlById(entryMusicId, 'bell-entry-60s.mp3'),
+      anthemUrl: resolveUrlById(anthemFileId, 'kyrgyzstan-anthem.mp3')
+    },
     monitor,
     shiftStatus: {
       ...baseStatus,
