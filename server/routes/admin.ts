@@ -641,6 +641,48 @@ export function createAdminRouter(
     res.json({ ok: true });
   });
 
+  router.post('/bells/regulation/reset', (_req, res) => {
+    const db = getDbRef();
+    const official: Array<[number, number, string, string]> = [
+      [1, 1, '08:00', '08:45'],
+      [1, 2, '08:50', '09:35'],
+      [1, 3, '09:40', '10:25'],
+      [1, 4, '10:35', '11:20'],
+      [1, 5, '11:25', '12:10'],
+      [1, 6, '12:15', '13:00'],
+      [2, 1, '13:00', '13:45'],
+      [2, 2, '13:50', '14:35'],
+      [2, 3, '14:40', '15:20'],
+      [2, 4, '15:25', '16:05'],
+      [2, 5, '16:10', '16:50'],
+      [2, 6, '16:55', '17:35']
+    ];
+    const startRow = db.prepare("SELECT id FROM audio_files WHERE category = 'bell_start' ORDER BY id ASC LIMIT 1").get() as { id: number } | undefined;
+    const endRow = db.prepare("SELECT id FROM audio_files WHERE category = 'bell_end' ORDER BY id ASC LIMIT 1").get() as { id: number } | undefined;
+    const upsert = db.prepare(
+      `INSERT INTO bell_schedules (shift, lesson_number, start_time, end_time, start_sound_id, end_sound_id, enabled, approved)
+       VALUES (?, ?, ?, ?, ?, ?, 1, 1)
+       ON CONFLICT(shift, lesson_number) DO UPDATE SET
+         start_time = excluded.start_time,
+         end_time = excluded.end_time,
+         enabled = 1,
+         approved = 1`
+    );
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM bell_schedules WHERE shift IN (1, 2) AND lesson_number > 6').run();
+      for (const [shift, lessonNum, st, et] of official) {
+        upsert.run(shift, lessonNum, st, et, startRow?.id ?? null, endRow?.id ?? null);
+      }
+    });
+    tx();
+    const allScheds = db.prepare('SELECT shift, lesson_number, start_time, end_time, start_sound_id, end_sound_id, enabled FROM bell_schedules').all();
+    void syncBellSettingsToSupabase([{ key: 'bell_schedules_json', value: JSON.stringify(allScheds) }]);
+    broadcastAudioSync();
+    broadcastDisplayUpdate();
+    logActivity(db, 'info', 'bell', 'Расмий «Сабактардын регламенти» калыбына келтирилди');
+    res.json({ ok: true });
+  });
+
   router.get('/bells/holidays', (_req, res) => {
     res.json(getDbRef().prepare('SELECT * FROM holiday_exceptions ORDER BY date ASC').all());
   });

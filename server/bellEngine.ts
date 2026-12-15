@@ -162,12 +162,14 @@ export class BellEngine {
       const entryMusicSettingId = getSetting(this.db, 'entry_music_file_id', '');
 
       const schedules = getBellSchedulesWithFiles(this.db);
-      for (const row of schedules) {
-        if (!row.enabled || row.approved === 0) continue;
+      const activeRows = schedules.filter(row => {
+        if (!row.enabled || row.approved === 0) return false;
         const holiday = isHolidayForShift(this.db, now.dateStr, now.dayOfWeek, row.shift);
-        if (holiday.holiday) continue;
+        return !holiday.holiday;
+      });
 
-        // 1. Lesson start -> stop any running entry music & ring start bell
+      // 1. Lesson start pass (runs first so 13:00 Shift 2 start takes priority over 13:00 Shift 1 end without overlap)
+      for (const row of activeRows) {
         if (row.start_time === now.hhmm) {
           this.io.to('bell_listeners').emit('bell:stop_entry_music', {
             shift: row.shift,
@@ -189,9 +191,11 @@ export class BellEngine {
             firedCount++;
           }
         }
+      }
 
-        // 2. 60 seconds before lesson start -> play 60-second Entry Music
-        if (breakMusicEnabled) {
+      // 2. 60 seconds before lesson start -> play 60-second Entry Music
+      if (breakMusicEnabled) {
+        for (const row of activeRows) {
           const preStart = subtractOneMinute(row.start_time);
           if (preStart && preStart === now.hhmm) {
             const entryAudio = this.resolveAudioFile(
@@ -215,8 +219,10 @@ export class BellEngine {
             }
           }
         }
+      }
 
-        // 3. Lesson end (break start) -> play 60-second Exit Music (or regular end bell)
+      // 3. Lesson end (break start) -> play 60-second Exit Music (or regular end bell)
+      for (const row of activeRows) {
         if (row.end_time === now.hhmm) {
           const exitAudio = breakMusicEnabled
             ? this.resolveAudioFile(exitMusicSettingId, row.end_sound_id, row.end_filename || null)

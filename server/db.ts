@@ -609,6 +609,24 @@ const MIGRATIONS: Array<{ version: number; name: string; sql: string }> = [
       UPDATE monitors SET display_mode = 'grades', grade_min = 1, grade_max = 5, page_interval_sec = 8, classes_per_page = 12, grade_groups_json = '[[5],[4],[3],[2],[1]]' WHERE monitor_number = 2;
       UPDATE monitors SET display_mode = 'grades', grade_min = 5, grade_max = 11, page_interval_sec = 8, classes_per_page = 12, grade_groups_json = '[[11,10],[9],[8],[7],[5]]' WHERE monitor_number = 3;
     `
+  },
+  {
+    version: 11,
+    name: 'official_lesson_regulation',
+    sql: `
+      UPDATE bell_schedules SET start_time = '08:00', end_time = '08:45' WHERE shift = 1 AND lesson_number = 1;
+      UPDATE bell_schedules SET start_time = '08:50', end_time = '09:35' WHERE shift = 1 AND lesson_number = 2;
+      UPDATE bell_schedules SET start_time = '09:40', end_time = '10:25' WHERE shift = 1 AND lesson_number = 3;
+      UPDATE bell_schedules SET start_time = '10:35', end_time = '11:20' WHERE shift = 1 AND lesson_number = 4;
+      UPDATE bell_schedules SET start_time = '11:25', end_time = '12:10' WHERE shift = 1 AND lesson_number = 5;
+      UPDATE bell_schedules SET start_time = '12:15', end_time = '13:00' WHERE shift = 1 AND lesson_number = 6;
+      UPDATE bell_schedules SET start_time = '13:00', end_time = '13:45' WHERE shift = 2 AND lesson_number = 1;
+      UPDATE bell_schedules SET start_time = '13:50', end_time = '14:35' WHERE shift = 2 AND lesson_number = 2;
+      UPDATE bell_schedules SET start_time = '14:40', end_time = '15:20' WHERE shift = 2 AND lesson_number = 3;
+      UPDATE bell_schedules SET start_time = '15:25', end_time = '16:05' WHERE shift = 2 AND lesson_number = 4;
+      UPDATE bell_schedules SET start_time = '16:10', end_time = '16:50' WHERE shift = 2 AND lesson_number = 5;
+      UPDATE bell_schedules SET start_time = '16:55', end_time = '17:35' WHERE shift = 2 AND lesson_number = 6;
+    `
   }
 ];
 

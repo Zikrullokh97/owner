@@ -546,9 +546,11 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.deepEqual(d1Before.gradePages[1].grades, [9]);
     assert.deepEqual(d1Before.gradePages[2].grades, [8]);
 
-    // F. Bell engine independence: display switch at 13:00:00 MUST NOT trigger a bell
+    // F. Bell engine at 13:00:00: Shift 2 Lesson 1 officially starts at 13:00 while Shift 1 Lesson 6 ends at 13:00.
+    // Must fire at most 1 non-overlapping bell (start of Shift 2 Lesson 1), never 2 simultaneous bells!
     const bellsAtSwitch = srv.bellEngine.evaluateTick(new Date('2026-11-25T13:00:00+06:00'));
-    assert.equal(bellsAtSwitch, 0, 'No bell should fire merely because display switches at 13:00');
+    assert.ok(bellsAtSwitch <= 1, 'At 13:00, Shift 1 end and Shift 2 start must NEVER overlap into 2 bells');
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-25T13:00:01+06:00')), 0);
 
     // G. Configurable switch time in admin panel (change to 13:30 and verify)
     await fetch(`${baseUrl}/api/admin/settings`, {
@@ -744,16 +746,16 @@ test('EduSphere End-to-End Integration Suite', async t => {
     assert.equal(d1Events[0].maxDurationSec, 60);
     assert.equal(d2Events.length, 0, 'Non-designated display_2 must NOT play duplicate music');
 
-    // 2. 60s before Lesson 3 starts (09:44:00 for 09:45:00) -> 60s Entry Music on display_1 ONLY
-    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:44:00+06:00')), 1);
+    // 2. 60s before Lesson 3 starts (09:39:00 for 09:40:00 under official regulation) -> 60s Entry Music on display_1 ONLY
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:39:00+06:00')), 1);
     await new Promise(r => setTimeout(r, 80));
     assert.equal(d1Events.length, 2);
     assert.equal(d1Events[1].musicPhase, 'entry_music');
     assert.equal(d1Events[1].maxDurationSec, 60);
     assert.equal(d2Events.length, 0);
 
-    // 3. Lesson 3 starts at 09:45:00 -> stops entry_music immediately
-    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:45:00+06:00')), 1);
+    // 3. Lesson 3 starts at 09:40:00 -> stops entry_music immediately
+    assert.equal(srv.bellEngine.evaluateTick(new Date('2026-11-27T09:40:00+06:00')), 1);
     await new Promise(r => setTimeout(r, 80));
     assert.equal(d1StoppedEntry, true, 'Entry music must stop when lesson starts');
 

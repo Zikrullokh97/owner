@@ -32,6 +32,7 @@ import { PdfImportTab } from '../components/admin/PdfImportTab';
 import { ShiftsTab } from '../components/admin/ShiftsTab';
 import { SubstitutionsTab } from '../components/admin/SubstitutionsTab';
 import { BellsTab } from '../components/admin/BellsTab';
+import { RegulationTab } from '../components/admin/RegulationTab';
 import { DevicesTab } from '../components/admin/DevicesTab';
 import { ReportsTab } from '../components/admin/ReportsTab';
 import { SettingsTab } from '../components/admin/SettingsTab';
@@ -47,6 +48,7 @@ type TabId =
   | 'substitutions'
   | 'devices'
   | 'bells'
+  | 'regulation'
   | 'reports'
   | 'settings';
 
@@ -202,6 +204,7 @@ export const AdminPage: React.FC = () => {
     { id: 'substitutions', label: 'Сабактарды алмаштыруу', icon: <ArrowLeftRight className="w-4 h-4" /> },
     { id: 'devices', label: 'Экрандар', icon: <MonitorSpeaker className="w-4 h-4" /> },
     { id: 'bells', label: 'Коңгуроо', icon: <Bell className="w-4 h-4" /> },
+    { id: 'regulation', label: 'Сабактардын регламенти', icon: <Clock className="w-4 h-4" /> },
     { id: 'reports', label: 'Отчёттор', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'settings', label: 'Жөндөөлөр', icon: <Settings className="w-4 h-4" /> }
   ];
@@ -341,6 +344,7 @@ export const AdminPage: React.FC = () => {
           {tab === 'shifts' && <ShiftsTab lang={lang} dark={dark} />}
           {tab === 'substitutions' && <SubstitutionsTab lang={lang} dark={dark} />}
           {tab === 'bells' && <BellsTab lang={lang} dark={dark} />}
+          {tab === 'regulation' && <RegulationTab lang={lang} dark={dark} />}
           {tab === 'devices' && <DevicesTab lang={lang} dark={dark} />}
           {tab === 'reports' && <ReportsTab lang={lang} dark={dark} />}
           {tab === 'settings' && <SettingsTab lang={lang} onLangChange={changeLang} dark={dark} />}
