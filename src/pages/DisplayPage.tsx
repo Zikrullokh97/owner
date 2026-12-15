@@ -209,8 +209,13 @@ function buildClientGradePages(
 
     const baseLabel = formatGradeGroupLabel(grades);
     const totalSubPages = Math.max(1, Math.ceil(groupClasses.length / safeMax));
+    const baseSize = Math.floor(groupClasses.length / totalSubPages);
+    const remainder = groupClasses.length % totalSubPages;
+    let offset = 0;
     for (let s = 0; s < totalSubPages; s++) {
-      const slice = groupClasses.slice(s * safeMax, (s + 1) * safeMax);
+      const count = baseSize + (s < remainder ? 1 : 0);
+      const slice = groupClasses.slice(offset, offset + count);
+      offset += count;
       pages.push({
         pageIndex: pages.length,
         groupKey: `${grades.join('-')}_p${s + 1}`,
