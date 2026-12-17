@@ -86,8 +86,8 @@ function getBishkekParts(nowMs: number) {
   return { dateStr, hh, mm, ss, totalSec: hh * 3600 + mm * 60 + ss, isWeekend };
 }
 
-async function precacheOfflineAudio(payload: OfflineDisplayPayload | null) {
-  if (typeof window === 'undefined' || !('caches' in window) || !navigator.onLine) return;
+async function precacheOfflineAudio(payload: OfflineDisplayPayload | null): Promise<boolean> {
+  if (typeof window === 'undefined' || !('caches' in window) || !navigator.onLine) return false;
   const urls = new Set<string>([
     '/uploads/default-bell-start.wav',
     '/uploads/default-bell-end.wav'
@@ -107,8 +107,10 @@ async function precacheOfflineAudio(payload: OfflineDisplayPayload | null) {
         }
       })
     );
+    window.dispatchEvent(new CustomEvent('edusphere:offline_cache_ready', { detail: { ready: true, count: urls.size } }));
+    return true;
   } catch {
-    // ignore cache errors
+    return false;
   }
 }
 
@@ -155,6 +157,7 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
   const pendingBellRef = useRef<BellTriggerPayload | null>(null);
   const activePhaseRef = useRef<string | null>(null);
   const socketConnectedRef = useRef<boolean>(false);
+  const forceOfflineRef = useRef<boolean>(false);
   const offlinePayloadRef = useRef<OfflineDisplayPayload | null>(null);
   const clockOffsetMsRef = useRef<number>(0);
   const activeStorageKey = `edusphere_active_music_${deviceKey}`;
@@ -206,6 +209,7 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
       }
       setAudioUnlocked(true);
       setNeedsTapPrompt(false);
+      window.dispatchEvent(new CustomEvent('edusphere:audio_status', { detail: { unlocked: true } }));
 
       if (playPending && pendingBellRef.current) {
         const pending = pendingBellRef.current;
@@ -262,6 +266,7 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
       setActiveBanner(label);
       setNeedsTapPrompt(false);
       setAudioUnlocked(true);
+      window.dispatchEvent(new CustomEvent('edusphere:audio_status', { detail: { unlocked: true } }));
 
       if (isTimedLong && payload.execKey) {
         const state: PersistedMusicState = {
@@ -387,9 +392,21 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
     };
     window.addEventListener('edusphere:display_payload', onDisplayPayload);
 
-    // Offline Bell & Music Scheduler: runs automatically when Wi-Fi / Socket.IO is disconnected
+    const onUnlockAudio = () => {
+      void unlockAudio(true);
+      void precacheOfflineAudio(offlinePayloadRef.current);
+    };
+    window.addEventListener('edusphere:unlock_audio', onUnlockAudio);
+
+    const onOfflineModeToggle = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ forceOffline?: boolean }>).detail;
+      forceOfflineRef.current = Boolean(detail?.forceOffline);
+    };
+    window.addEventListener('edusphere:offline_mode', onOfflineModeToggle);
+
+    // Offline Bell & Music Scheduler: runs automatically when Wi-Fi / Socket.IO is disconnected OR manual offline mode is active
     const offlineTicker = window.setInterval(() => {
-      if (socketConnectedRef.current) return;
+      if (socketConnectedRef.current && !forceOfflineRef.current) return;
       const p = offlinePayloadRef.current;
       if (!p) return;
 
@@ -519,6 +536,8 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
 
     return () => {
       window.clearInterval(offlineTicker);
+      window.removeEventListener('edusphere:offline_mode', onOfflineModeToggle);
+      window.removeEventListener('edusphere:unlock_audio', onUnlockAudio);
       window.removeEventListener('edusphere:display_payload', onDisplayPayload);
       window.removeEventListener('pointerdown', onFirstGesture);
       window.removeEventListener('keydown', onFirstGesture);

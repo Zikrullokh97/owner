@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import { Maximize2, Minimize2, Wifi, WifiOff, Clock, Megaphone, ChevronLeft, ChevronRight, Layers, Sun, Moon, Monitor, GraduationCap, AlertTriangle } from 'lucide-react';
+import { Maximize2, Minimize2, Wifi, WifiOff, Clock, Megaphone, ChevronLeft, ChevronRight, Layers, Sun, Moon, Monitor, GraduationCap, AlertTriangle, Bell } from 'lucide-react';
 import { formatCountdown, getBishkekClientClock } from '../api';
 import { getCachedDisplayPayload, setCachedDisplayPayload } from '../idbCache';
 import { getDayName, t, type Lang } from '../i18n';
@@ -416,6 +416,18 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     }
   });
   const [connected, setConnected] = useState(false);
+  const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [manualOfflineMode, setManualOfflineMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(`edusphere_manual_offline_${monitorNumber}`) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
+  const [offlineAudioReady, setOfflineAudioReady] = useState(false);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [clock, setClock] = useState(() => getBishkekClientClock(0));
   const [pageIdx, setPageIdx] = useState(0);
@@ -441,6 +453,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
 
   const inFlightFetchRef = useRef<Promise<void> | null>(null);
   const fetchDisplayData = () => {
+    if (manualOfflineMode) return Promise.resolve();
     if (inFlightFetchRef.current) return inFlightFetchRef.current;
     const p = (async () => {
       try {
@@ -487,6 +500,49 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
   }, [monitorNumber]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(`edusphere_manual_offline_${monitorNumber}`, manualOfflineMode ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    window.dispatchEvent(new CustomEvent('edusphere:offline_mode', { detail: { forceOffline: manualOfflineMode } }));
+  }, [manualOfflineMode, monitorNumber]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setBrowserOnline(true);
+      if (!manualOfflineMode) fetchDisplayData();
+    };
+    const onOffline = () => {
+      setBrowserOnline(false);
+      setConnected(false);
+    };
+    const onAudioStatus = (ev: Event) => {
+      const unlocked = Boolean((ev as CustomEvent<{ unlocked?: boolean }>).detail?.unlocked);
+      if (unlocked) setAudioUnlocked(true);
+    };
+    const onCacheReady = (ev: Event) => {
+      const ready = Boolean((ev as CustomEvent<{ ready?: boolean }>).detail?.ready);
+      if (ready) setOfflineAudioReady(true);
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('edusphere:audio_status', onAudioStatus);
+    window.addEventListener('edusphere:offline_cache_ready', onCacheReady);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('edusphere:audio_status', onAudioStatus);
+      window.removeEventListener('edusphere:offline_cache_ready', onCacheReady);
+    };
+  }, [manualOfflineMode]);
+
+  useEffect(() => {
+    if (manualOfflineMode) {
+      setConnected(false);
+      return;
+    }
+
     fetchDisplayData();
 
     const socket = io({
@@ -516,7 +572,7 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
       clearInterval(poll);
       socket.disconnect();
     };
-  }, [monitorNumber]);
+  }, [monitorNumber, manualOfflineMode]);
 
   // Real-time 1-second server-synchronized Asia/Bishkek clock
   useEffect(() => {
@@ -1340,16 +1396,69 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
                 </button>
               </div>
 
-              <span
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] xl:text-xs font-bold border tv-transition ${
-                  connected
-                    ? 'bg-[var(--tv-cell-active-bg)] border-[var(--tv-cell-active-border)] text-[var(--tv-active-text)]'
-                    : 'bg-[var(--tv-cell-cancel-bg)] border-[var(--tv-cell-cancel-border)] text-rose-500 animate-pulse'
+              {(() => {
+                const isLive = connected && browserOnline && !manualOfflineMode;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.dispatchEvent(new CustomEvent('edusphere:unlock_audio'));
+                      setAudioUnlocked(true);
+                      if (!manualOfflineMode) {
+                        if (data) void setCachedDisplayPayload(monitorNumber, data);
+                        setManualOfflineMode(true);
+                      } else {
+                        setManualOfflineMode(false);
+                      }
+                    }}
+                    title={
+                      isLive
+                        ? 'Wi-Fiсиз режимге өтүү (бардык сабактарды жана коңгуроолорду оффлайн иштетүү)'
+                        : 'Түз байланышты кайра текшерүү'
+                    }
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] xl:text-xs font-bold border cursor-pointer tv-transition ${
+                      isLive
+                        ? 'bg-[var(--tv-cell-active-bg)] border-[var(--tv-cell-active-border)] text-[var(--tv-active-text)] hover:opacity-90'
+                        : 'bg-[var(--tv-break-bg)] border-[var(--tv-break-border)] text-[var(--tv-break-text)]'
+                    }`}
+                  >
+                    {isLive ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+                    <span>
+                      {isLive
+                        ? t(lang, 'liveMode')
+                        : manualOfflineMode
+                        ? 'Wi-Fiсиз режим (Автоном)'
+                        : 'Wi-Fiсиз режим (Кэш)'}
+                    </span>
+                  </button>
+                );
+              })()}
+
+              <button
+                type="button"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent('edusphere:unlock_audio'));
+                  setAudioUnlocked(true);
+                  if (data) void setCachedDisplayPayload(monitorNumber, data);
+                }}
+                title="Оффлайн коңгуроо үнүн жана аудио файлдарды даярдоо"
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] xl:text-xs font-bold border cursor-pointer tv-transition ${
+                  audioUnlocked && offlineAudioReady
+                    ? 'bg-[var(--tv-pill-bg)] border-[var(--tv-cell-active-border)] text-[var(--tv-active-text)]'
+                    : audioUnlocked
+                    ? 'bg-[var(--tv-pill-bg)] border-[var(--tv-pill-border)] text-[var(--tv-text-primary)]'
+                    : 'bg-indigo-600/90 border-indigo-500 text-white hover:bg-indigo-500'
                 }`}
               >
-                {connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-                {connected ? t(lang, 'liveMode') : 'Байланыш үзүлдү (Кэш)'}
-              </span>
+                <Bell className="w-3.5 h-3.5" />
+                <span>
+                  {audioUnlocked
+                    ? offlineAudioReady
+                      ? 'Оффлайн коңгуроо даяр'
+                      : 'Коңгуроо жанды'
+                    : 'Үндү иштетүү'}
+                </span>
+              </button>
             </div>
 
             <button
