@@ -453,6 +453,11 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
         setClockOffsetMs(offset);
         setClock(getBishkekClientClock(offset));
         void setCachedDisplayPayload(monitorNumber, json);
+        window.dispatchEvent(
+          new CustomEvent('edusphere:display_payload', {
+            detail: { monitorNumber, payload: json, clockOffsetMs: offset }
+          })
+        );
       } catch {
         // Keep cached data during network outage
       } finally {
@@ -469,6 +474,11 @@ export const DisplayPage: React.FC<{ monitorNumber: number }> = ({ monitorNumber
     getCachedDisplayPayload<DisplayPayload>(monitorNumber).then(cached => {
       if (active && cached) {
         setData(prev => prev || cached);
+        window.dispatchEvent(
+          new CustomEvent('edusphere:display_payload', {
+            detail: { monitorNumber, payload: cached, clockOffsetMs: 0 }
+          })
+        );
       }
     });
     return () => {

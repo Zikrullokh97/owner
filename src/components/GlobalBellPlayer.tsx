@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import { Volume2, Bell, Music } from 'lucide-react';
+import { getCachedDisplayPayload } from '../idbCache';
 
 interface BellTriggerPayload {
   execKey?: string;
@@ -20,6 +21,95 @@ interface PersistedMusicState {
   volume: number;
   musicPhase: 'start' | 'end' | 'exit_music' | 'entry_music' | 'anthem';
   label: string;
+}
+
+interface OfflineDisplayPayload {
+  shiftSwitchTime?: string;
+  audioConfig?: {
+    bellPlaybackDevice?: string;
+    musicVolume?: number;
+    breakMusicEnabled?: boolean;
+    anthemEnabled?: boolean;
+    anthemTime?: string;
+    exitMusicUrl?: string;
+    entryMusicUrl?: string;
+    anthemUrl?: string;
+  };
+  shiftStatus?: {
+    isHoliday?: boolean;
+    isWeekend?: boolean;
+    activeShift?: number;
+  };
+  bellSchedules?: Array<{
+    shift: number;
+    lesson_number: number;
+    start_time: string;
+    end_time: string;
+    enabled?: number;
+  }>;
+}
+
+const OFFLINE_AUDIO_CACHE = 'edusphere-static-v2';
+
+function parseHhmmToSec(hhmm?: string): number | null {
+  if (!hhmm) return null;
+  const parts = hhmm.trim().split(':');
+  if (parts.length < 2) return null;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  return h * 3600 + m * 60;
+}
+
+function getBishkekParts(nowMs: number) {
+  const d = new Date(nowMs);
+  const fmt = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Bishkek',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    weekday: 'short',
+    hour12: false
+  });
+  const map: Record<string, string> = {};
+  for (const p of fmt.formatToParts(d)) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  const hh = Number(map.hour === '24' ? '0' : map.hour);
+  const mm = Number(map.minute);
+  const ss = Number(map.second);
+  const dateStr = `${map.year}-${map.month}-${map.day}`;
+  const isWeekend = map.weekday === 'Sat' || map.weekday === 'Sun';
+  return { dateStr, hh, mm, ss, totalSec: hh * 3600 + mm * 60 + ss, isWeekend };
+}
+
+async function precacheOfflineAudio(payload: OfflineDisplayPayload | null) {
+  if (typeof window === 'undefined' || !('caches' in window) || !navigator.onLine) return;
+  const urls = new Set<string>([
+    '/uploads/default-bell-start.wav',
+    '/uploads/default-bell-end.wav'
+  ]);
+  const cfg = payload?.audioConfig;
+  if (cfg?.exitMusicUrl) urls.add(cfg.exitMusicUrl);
+  if (cfg?.entryMusicUrl) urls.add(cfg.entryMusicUrl);
+  if (cfg?.anthemUrl) urls.add(cfg.anthemUrl);
+
+  try {
+    const cache = await caches.open(OFFLINE_AUDIO_CACHE);
+    await Promise.allSettled(
+      [...urls].map(async url => {
+        const hit = await cache.match(url);
+        if (!hit) {
+          await cache.add(url);
+        }
+      })
+    );
+  } catch {
+    // ignore cache errors
+  }
 }
 
 const PLAYED_KEYS_STORAGE = 'edusphere_played_bell_keys_v1';
@@ -64,6 +154,9 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
   const playedKeysRef = useRef<Set<string>>(loadPlayedKeys());
   const pendingBellRef = useRef<BellTriggerPayload | null>(null);
   const activePhaseRef = useRef<string | null>(null);
+  const socketConnectedRef = useRef<boolean>(false);
+  const offlinePayloadRef = useRef<OfflineDisplayPayload | null>(null);
+  const clockOffsetMsRef = useRef<number>(0);
   const activeStorageKey = `edusphere_active_music_${deviceKey}`;
 
   const clearPersistedMusic = () => {
@@ -245,7 +338,16 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
     });
 
     socket.on('connect', () => {
+      socketConnectedRef.current = true;
       socket.emit('bell:listen', { deviceKey });
+    });
+
+    socket.on('disconnect', () => {
+      socketConnectedRef.current = false;
+    });
+
+    socket.on('connect_error', () => {
+      socketConnectedRef.current = false;
     });
 
     socket.on('bell:trigger', (payload: BellTriggerPayload) => {
@@ -263,7 +365,161 @@ export const GlobalBellPlayer: React.FC<{ deviceKey?: string }> = ({ deviceKey =
       stopPlayback();
     });
 
+    // Hydrate offline schedule & pre-cache audio files for Wi-Fi outage resilience
+    const monMatch = deviceKey.match(/^display_(\d+)$/);
+    const monitorNum = monMatch ? Number(monMatch[1]) : 1;
+    getCachedDisplayPayload<OfflineDisplayPayload>(monitorNum).then(cached => {
+      if (cached) {
+        offlinePayloadRef.current = cached;
+        void precacheOfflineAudio(cached);
+      }
+    });
+
+    const onDisplayPayload = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ monitorNumber?: number; payload?: OfflineDisplayPayload; clockOffsetMs?: number }>).detail;
+      if (detail?.payload) {
+        offlinePayloadRef.current = detail.payload;
+        if (typeof detail.clockOffsetMs === 'number') {
+          clockOffsetMsRef.current = detail.clockOffsetMs;
+        }
+        void precacheOfflineAudio(detail.payload);
+      }
+    };
+    window.addEventListener('edusphere:display_payload', onDisplayPayload);
+
+    // Offline Bell & Music Scheduler: runs automatically when Wi-Fi / Socket.IO is disconnected
+    const offlineTicker = window.setInterval(() => {
+      if (socketConnectedRef.current) return;
+      const p = offlinePayloadRef.current;
+      if (!p) return;
+
+      const cfg = p.audioConfig;
+      if (!cfg) return;
+      const playbackDevice = cfg.bellPlaybackDevice || 'monitor1';
+      const allowedOnDevice =
+        playbackDevice === 'all' ||
+        (playbackDevice === 'monitor1' && deviceKey === 'display_1') ||
+        (playbackDevice === 'monitor2' && deviceKey === 'display_2') ||
+        (playbackDevice === 'monitor3' && deviceKey === 'display_3') ||
+        (playbackDevice === 'server' && deviceKey === 'admin');
+      if (!allowedOnDevice) return;
+
+      const bishkek = getBishkekParts(Date.now() + clockOffsetMsRef.current);
+      if (p.shiftStatus?.isHoliday || bishkek.isWeekend) return;
+
+      const vol = cfg.musicVolume ?? 85;
+      const switchSec = parseHhmmToSec(p.shiftSwitchTime || '13:00') ?? 13 * 3600;
+      const activeShift = bishkek.totalSec >= switchSec ? 2 : 1;
+
+      // 1. Morning Anthem (e.g. 07:55)
+      if (cfg.anthemEnabled !== false && cfg.anthemUrl) {
+        const anthemTime = cfg.anthemTime || '07:55';
+        const anthemSec = parseHhmmToSec(anthemTime);
+        if (anthemSec !== null && bishkek.totalSec >= anthemSec && bishkek.totalSec <= anthemSec + 10) {
+          const execKey = `anthem:${bishkek.dateStr}:${anthemTime}`;
+          if (!playedKeysRef.current.has(execKey)) {
+            void playBell({
+              execKey,
+              soundUrl: cfg.anthemUrl,
+              volume: vol,
+              maxDurationSec: 180,
+              musicPhase: 'anthem'
+            });
+            return;
+          }
+        }
+      }
+
+      const schedules = (p.bellSchedules || []).filter(b => b.shift === activeShift && b.enabled !== 0);
+      if (schedules.length === 0) return;
+
+      // Stop entry music immediately on lesson start
+      for (const s of schedules) {
+        const startSec = parseHhmmToSec(s.start_time);
+        if (startSec !== null && bishkek.totalSec >= startSec && bishkek.totalSec <= startSec + 4) {
+          if (activePhaseRef.current === 'entry_music') {
+            stopPlayback();
+          }
+          break;
+        }
+      }
+
+      for (const s of schedules) {
+        const startSec = parseHhmmToSec(s.start_time);
+        const endSec = parseHhmmToSec(s.end_time);
+
+        if (endSec !== null && bishkek.totalSec >= endSec && bishkek.totalSec <= endSec + 8) {
+          if (cfg.breakMusicEnabled !== false && cfg.exitMusicUrl) {
+            const execKey = `exit:${bishkek.dateStr}:${s.end_time}`;
+            if (!playedKeysRef.current.has(execKey)) {
+              void playBell({
+                execKey,
+                soundUrl: cfg.exitMusicUrl,
+                volume: vol,
+                maxDurationSec: 60,
+                lessonNumber: s.lesson_number,
+                bellType: 'end',
+                musicPhase: 'exit_music'
+              });
+              return;
+            }
+          } else {
+            const execKey = `${bishkek.dateStr}:${s.shift}:${s.lesson_number}:end`;
+            if (!playedKeysRef.current.has(execKey)) {
+              void playBell({
+                execKey,
+                soundUrl: '/uploads/default-bell-end.wav',
+                volume: vol,
+                maxDurationSec: 10,
+                lessonNumber: s.lesson_number,
+                bellType: 'end',
+                musicPhase: 'end'
+              });
+              return;
+            }
+          }
+        }
+
+        if (startSec !== null) {
+          const preStartSec = startSec - 60;
+          if (cfg.breakMusicEnabled !== false && cfg.entryMusicUrl && preStartSec >= 0 && bishkek.totalSec >= preStartSec && bishkek.totalSec <= preStartSec + 8) {
+            const execKey = `entry:${bishkek.dateStr}:${s.start_time}`;
+            if (!playedKeysRef.current.has(execKey)) {
+              void playBell({
+                execKey,
+                soundUrl: cfg.entryMusicUrl,
+                volume: vol,
+                maxDurationSec: 60,
+                lessonNumber: s.lesson_number,
+                bellType: 'start',
+                musicPhase: 'entry_music'
+              });
+              return;
+            }
+          }
+
+          if (cfg.breakMusicEnabled === false && bishkek.totalSec >= startSec && bishkek.totalSec <= startSec + 8) {
+            const execKey = `${bishkek.dateStr}:${s.shift}:${s.lesson_number}:start`;
+            if (!playedKeysRef.current.has(execKey)) {
+              void playBell({
+                execKey,
+                soundUrl: '/uploads/default-bell-start.wav',
+                volume: vol,
+                maxDurationSec: 10,
+                lessonNumber: s.lesson_number,
+                bellType: 'start',
+                musicPhase: 'start'
+              });
+              return;
+            }
+          }
+        }
+      }
+    }, 1000);
+
     return () => {
+      window.clearInterval(offlineTicker);
+      window.removeEventListener('edusphere:display_payload', onDisplayPayload);
       window.removeEventListener('pointerdown', onFirstGesture);
       window.removeEventListener('keydown', onFirstGesture);
       window.removeEventListener('edusphere:local_bell', onLocalBell);
